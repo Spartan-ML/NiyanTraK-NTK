@@ -30,7 +30,8 @@
     "active": true,
     "targets": "all",
     "resources": [
-      "resources/OmenHwCtl.ps1"
+      "resources/OmenHwCtl.ps1",
+      "resources/pawnio/RyzenSMU.bin"
     ],
     "icon": [
       "icons/32x32.png",

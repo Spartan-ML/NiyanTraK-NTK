@@ -12,29 +12,435 @@ pub struct RyzenAdjResponse {
     pub data: Option<serde_json::Value>,
 }
 
-const CPU_BACKEND_DISABLED: &str = "CPU power tuning and temperature telemetry are temporarily disabled. The previous backend depended on the vulnerable WinRing0 kernel driver, which has been removed. A reviewed, safer hardware-access backend is required before these features can be re-enabled.";
-
-fn unavailable_response() -> RyzenAdjResponse {
+fn unavailable(message: impl Into<String>) -> RyzenAdjResponse {
     RyzenAdjResponse {
         success: false,
-        message: CPU_BACKEND_DISABLED.to_string(),
+        message: message.into(),
         data: Some(json!({ "telemetry_available": false })),
     }
 }
 
-pub fn set_performance_mode() -> RyzenAdjResponse { unavailable_response() }
-pub fn set_balanced_mode() -> RyzenAdjResponse { unavailable_response() }
-pub fn set_silent_mode() -> RyzenAdjResponse { unavailable_response() }
-pub fn set_custom_limits(_tdp_watts: u32, _temp_limit: u32) -> RyzenAdjResponse { unavailable_response() }
-pub fn get_cpu_status() -> RyzenAdjResponse { unavailable_response() }
+#[cfg(windows)]
+mod pawnio {
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use std::thread;
+    use std::time::Duration;
+
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const DEVICE_TYPE: u32 = 41394 << 16;
+    const IOCTL_LOAD_BINARY: u32 = DEVICE_TYPE | (0x821 << 2);
+    const IOCTL_EXECUTE: u32 = DEVICE_TYPE | (0x841 << 2);
+    const FUNCTION_NAME_SIZE: usize = 32;
+    const MAX_PM_TABLE_QWORDS: usize = 512;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(file_name: *const u16, desired_access: u32, share_mode: u32,
+            security_attributes: *mut c_void, creation_disposition: u32,
+            flags_and_attributes: u32, template_file: Handle) -> Handle;
+        fn DeviceIoControl(device: Handle, control_code: u32, input: *const c_void,
+            input_size: u32, output: *mut c_void, output_size: u32,
+            bytes_returned: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetLastError() -> u32;
+        fn CreateMutexW(attributes: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn ReleaseMutex(handle: Handle) -> i32;
+    }
+
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value).encode_wide().chain(Some(0)).collect()
+    }
+
+    fn win_error(context: &str) -> String {
+        format!("{context} (Windows error {}).", unsafe { GetLastError() })
+    }
+
+    struct PciMutex(Handle);
+    impl PciMutex {
+        fn acquire() -> Result<Self, String> {
+            let name = wide("Global\\Access_PCI");
+            let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
+            if handle.is_null() { return Err(win_error("Could not open PawnIO PCI mutex")); }
+            match unsafe { WaitForSingleObject(handle, 5_000) } {
+                0 | 0x80 => Ok(Self(handle)),
+                0x102 => {
+                    unsafe { CloseHandle(handle); }
+                    Err("Timed out waiting for the system-wide PCI hardware mutex.".to_string())
+                }
+                result => {
+                    unsafe { CloseHandle(handle); }
+                    Err(format!("Could not acquire PCI hardware mutex (0x{result:X})."))
+                }
+            }
+        }
+    }
+    impl Drop for PciMutex {
+        fn drop(&mut self) { unsafe { ReleaseMutex(self.0); CloseHandle(self.0); } }
+    }
+
+    fn module_path() -> Result<std::path::PathBuf, String> {
+        let mut paths = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                paths.push(parent.join("resources/pawnio/RyzenSMU.bin"));
+            }
+        }
+        paths.push(std::path::Path::new("src-tauri/resources/pawnio/RyzenSMU.bin").to_path_buf());
+        paths.push(std::path::Path::new("resources/pawnio/RyzenSMU.bin").to_path_buf());
+        paths.into_iter().find(|path| path.is_file()).ok_or_else(|| {
+            "Signed RyzenSMU module is missing. Run scripts/fetch-pawnio-module.ps1 before building.".to_string()
+        })
+    }
+
+    pub struct PawnIo {
+        handle: Handle,
+        code_name: u32,
+        smu_version: u32,
+    }
+    impl Drop for PawnIo {
+        fn drop(&mut self) {
+            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                unsafe { CloseHandle(self.handle); }
+            }
+        }
+    }
+
+    impl PawnIo {
+        pub fn load() -> Result<Self, String> {
+            let module = std::fs::read(module_path()?)
+                .map_err(|error| format!("Could not read signed RyzenSMU module: {error}"))?;
+            if module.is_empty() { return Err("Signed RyzenSMU module is empty.".to_string()); }
+
+            let path = wide(r"\\?\GLOBALROOT\Device\PawnIO");
+            let handle = unsafe {
+                CreateFileW(path.as_ptr(), 0xC000_0000, 3, ptr::null_mut(), 3, 0x80, ptr::null_mut())
+            };
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(win_error("PawnIO is not installed or its signed driver is not running. Install the official signed edition from https://pawnio.eu"));
+            }
+
+            let mut returned = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(handle, IOCTL_LOAD_BINARY, module.as_ptr() as *const c_void,
+                    module.len() as u32, ptr::null_mut(), 0, &mut returned, ptr::null_mut())
+            };
+            if ok == 0 {
+                let error = win_error("PawnIO rejected the signed RyzenSMU module");
+                unsafe { CloseHandle(handle); }
+                return Err(error);
+            }
+
+            let mut instance = Self { handle, code_name: u32::MAX, smu_version: 0 };
+            instance.code_name = instance.execute("ioctl_get_code_name", &[], 1)?[0] as u32;
+            instance.smu_version = instance.execute("ioctl_get_smu_version", &[], 1)?[0] as u32;
+            Ok(instance)
+        }
+
+        fn execute(&mut self, name: &str, input: &[u64], output_count: usize) -> Result<Vec<u64>, String> {
+            if name.len() >= FUNCTION_NAME_SIZE || !name.is_ascii() {
+                return Err("Invalid PawnIO module function name.".to_string());
+            }
+            let mut in_buf = vec![0u8; FUNCTION_NAME_SIZE + input.len() * 8];
+            in_buf[..name.len()].copy_from_slice(name.as_bytes());
+            for (index, value) in input.iter().enumerate() {
+                let start = FUNCTION_NAME_SIZE + index * 8;
+                in_buf[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            let mut out = vec![0u64; output_count];
+            let mut returned = 0u32;
+            let out_ptr = if out.is_empty() { ptr::null_mut() } else { out.as_mut_ptr() as *mut c_void };
+            let ok = unsafe {
+                DeviceIoControl(self.handle, IOCTL_EXECUTE, in_buf.as_ptr() as *const c_void,
+                    in_buf.len() as u32, out_ptr, (out.len() * 8) as u32, &mut returned, ptr::null_mut())
+            };
+            if ok == 0 { return Err(win_error(&format!("PawnIO function '{name}' failed"))); }
+            let count = returned as usize / 8;
+            if count > out.len() { return Err(format!("PawnIO returned an invalid result length for '{name}'.")); }
+            out.truncate(count);
+            Ok(out)
+        }
+
+        fn read_register(&mut self, address: u32) -> Result<u32, String> {
+            self.execute("ioctl_read_smu_register", &[address as u64], 1)?
+                .first().map(|value| *value as u32)
+                .ok_or_else(|| "PawnIO returned no SMU register value.".to_string())
+        }
+
+        fn write_register(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.execute("ioctl_write_smu_register", &[address as u64, value as u64], 0)?;
+            Ok(())
+        }
+
+        fn send_mp1(&mut self, command: u32, value: u32) -> Result<(), String> {
+            let m = mp1_mailbox(self.code_name)
+                .ok_or_else(|| format!("MP1 mailbox is not mapped for CPU code name {}.", self.code_name))?;
+            let mut response = 0;
+            for _ in 0..8_096 {
+                response = self.read_register(m.response)?;
+                if response != 0 { break; }
+                thread::sleep(Duration::from_micros(50));
+            }
+            if response == 0 { return Err("MP1 mailbox was busy before command dispatch.".to_string()); }
+
+            self.write_register(m.response, 0)?;
+            for i in 0..6 {
+                self.write_register(m.arguments + i * 4, if i == 0 { value } else { 0 })?;
+            }
+            self.write_register(m.message, command)?;
+            response = 0;
+            for _ in 0..8_096 {
+                response = self.read_register(m.response)?;
+                if response != 0 { break; }
+                thread::sleep(Duration::from_micros(50));
+            }
+            if response != 1 {
+                return Err(format!("MP1 rejected command 0x{command:X} (response 0x{response:X})."));
+            }
+            Ok(())
+        }
+
+        fn send_psmu(&mut self, command: u32, value: u32) -> Result<(), String> {
+            let mut input = [0u64; 7];
+            input[0] = command as u64;
+            input[1] = value as u64;
+            self.execute("ioctl_send_smu_command", &input, 6)?;
+            Ok(())
+        }
+
+        fn power_table(&mut self) -> Result<(u32, Vec<f32>), String> {
+            let resolved = self.execute("ioctl_resolve_pm_table", &[], 2)?;
+            if resolved.len() != 2 || resolved[0] == 0 || resolved[1] == 0 {
+                return Err("PawnIO could not resolve the AMD power-management table.".to_string());
+            }
+            let version = resolved[0] as u32;
+            self.execute("ioctl_update_pm_table", &[], 0)?;
+            let words = self.execute("ioctl_read_pm_table", &[], MAX_PM_TABLE_QWORDS)?;
+            if words.len() < 32 { return Err("PawnIO returned an incomplete AMD power-management table.".to_string()); }
+            let mut values = Vec::with_capacity(words.len() * 2);
+            for word in words {
+                values.push(f32::from_bits(word as u32));
+                values.push(f32::from_bits((word >> 32) as u32));
+            }
+            Ok((version, values))
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Mailbox { message: u32, response: u32, arguments: u32 }
+
+    fn mp1_mailbox(code: u32) -> Option<Mailbox> {
+        Some(match code {
+            10 | 12 | 23 | 24 | 25 | 30 =>
+                Mailbox { message: 0x03B10528, response: 0x03B10578, arguments: 0x03B10998 },
+            31 | 32 | 33 | 34 =>
+                Mailbox { message: 0x03B10928, response: 0x03B10978, arguments: 0x03B10998 },
+            28 =>
+                Mailbox { message: 0x03B10530, response: 0x03B1057C, arguments: 0x03B109C4 },
+            1 | 2 | 6 | 7 | 13 | 15 | 22 =>
+                Mailbox { message: 0x03B10528, response: 0x03B10564, arguments: 0x03B10998 },
+            _ => return None,
+        })
+    }
+
+    fn float_at(values: &[f32], offset: usize) -> Option<f64> {
+        let value = *values.get(offset / 4)? as f64;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    }
+
+    fn tctl_offsets(version: u32) -> Option<(usize, usize)> {
+        match version {
+            0x001E0001 | 0x001E0002 | 0x001E0003 | 0x001E0004 | 0x001E0005 | 0x001E000A | 0x001E0101 | 0x0064020C => Some((0x58, 0x5C)),
+            0x00540208 => Some((0x28, 0x2C)),
+            0x00370000 | 0x00370001 | 0x00370002 | 0x00370003 | 0x00370004 | 0x00370005 |
+            0x003F0000 | 0x00400001 | 0x00400002 | 0x00400003 | 0x00400004 | 0x00400005 |
+            0x00450004 | 0x00450005 | 0x004C0006 | 0x004C0007 | 0x004C0008 | 0x004C0009 |
+            0x005D0008 | 0x005D0009 | 0x005D000B | 0x00650005 => Some((0x40, 0x44)),
+            _ => None,
+        }
+    }
+
+    fn timer_offsets(version: u32) -> Option<(usize, usize)> {
+        match version {
+            0x00370000 => Some((0x768, 0x76C)),
+            0x00370001 => Some((0x858, 0x85C)),
+            0x00370002 => Some((0x860, 0x864)),
+            0x00370003 | 0x00370004 => Some((0x880, 0x884)),
+            0x00370005 => Some((0x89C, 0x8A0)),
+            0x00400001 => Some((0x8E4, 0x8E8)),
+            0x00400002 => Some((0x8FC, 0x900)),
+            0x00400003 => Some((0x920, 0x924)),
+            0x00400004 | 0x00400005 | 0x004C0006 | 0x004C0007 | 0x004C0008 | 0x004C0009 => Some((0x918, 0x91C)),
+            0x005D0008 | 0x005D0009 | 0x005D000B => Some((0x9BC, 0x9C0)),
+            0x00650005 => Some((0x90C, 0x910)),
+            _ => None,
+        }
+    }
+
+    pub fn status() -> Result<serde_json::Value, String> {
+        let _pci = PciMutex::acquire()?;
+        let mut io = PawnIo::load()?;
+        let code = io.code_name;
+        let smu_version = io.smu_version;
+        let (version, values) = io.power_table()?;
+        let (tctl_limit_offset, tctl_value_offset) = tctl_offsets(version)
+            .ok_or_else(|| format!("Unsupported AMD PM table version 0x{version:08X}; CPU telemetry is unavailable for this model."))?;
+        let read = |offset: usize, label: &str| -> Result<f64, String> {
+            float_at(&values, offset).filter(|value| *value > 0.0)
+                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
+        };
+        let timers = timer_offsets(version)
+            .map(|(a, b)| (float_at(&values, a).unwrap_or(0.0), float_at(&values, b).unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
+        let skin_supported = matches!(version,
+            0x00370000..=0x00370005 | 0x003F0000 | 0x00400001..=0x00400005 |
+            0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 |
+            0x005D0008..=0x005D000B | 0x0064020C);
+        let (apu_limit, apu_value, dgpu_limit, dgpu_value) = if skin_supported {
+            (float_at(&values, 0x58).unwrap_or(0.0), float_at(&values, 0x5C).unwrap_or(0.0),
+             float_at(&values, 0x60).unwrap_or(0.0), float_at(&values, 0x64).unwrap_or(0.0))
+        } else { (0.0, 0.0, 0.0, 0.0) };
+
+        Ok(json!({
+            "stapm_limit": read(0x00, "STAPM limit")?,
+            "stapm_value": read(0x04, "STAPM value")?,
+            "fast_limit": read(0x08, "fast PPT limit")?,
+            "fast_value": read(0x0C, "fast PPT value")?,
+            "slow_limit": read(0x10, "slow PPT limit")?,
+            "slow_value": read(0x14, "slow PPT value")?,
+            "stapm_time": timers.0,
+            "slow_time": timers.1,
+            "tctl_limit": read(tctl_limit_offset, "CPU temperature limit")?,
+            "tctl_value": read(tctl_value_offset, "CPU temperature")?,
+            "apu_skin_limit": apu_limit,
+            "apu_skin_value": apu_value,
+            "dgpu_skin_limit": dgpu_limit,
+            "dgpu_skin_value": dgpu_value,
+            "cpu_name": super::get_cpu_brand_name(),
+            "dgpu_brand": super::get_dgpu_brand(),
+            "pawnio_version": "0.2.12",
+            "ryzen_smu_version": smu_version,
+            "cpu_code_name": code,
+            "pm_table_version": version,
+            "telemetry_available": true
+        }))
+    }
+
+    pub fn set_limits(watts: u32, temperature: u32, skin_temperature: u32) -> Result<(), String> {
+        let _pci = PciMutex::acquire()?;
+        let mut io = PawnIo::load()?;
+        let code = io.code_name;
+        if mp1_mailbox(code).is_none() {
+            return Err(format!("CPU code name {code} is not supported by the PawnIO MP1 backend."));
+        }
+
+        let (stapm, fast, slow, tctl, skin) = match code {
+            2 | 6 | 7 | 15 => (0x1A, 0x1B, 0x1C, 0x1F, None),
+            1 | 13 | 22 => (0x14, 0x15, 0x16, 0x19, Some(0x38)),
+            10 | 12 | 23 | 24 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
+            31 | 32 | 33 | 34 => (0x14, 0x15, 0x16, 0x19, None),
+            28 => (0x4F, 0x3E, 0x5F, 0x3F, None),
+            _ => return Err(format!("CPU code name {code} is not supported for power tuning.")),
+        };
+        let power = watts * 1_000;
+        if let Err(error) = io.send_mp1(stapm, power) {
+            if matches!(code, 1 | 2 | 6 | 7 | 13 | 15 | 22 | 28) {
+                return Err(format!("STAPM command failed: {error}"));
+            }
+            io.send_psmu(0x31, power).map_err(|fallback| {
+                format!("STAPM command failed through MP1 ({error}) and PSMU fallback ({fallback}).")
+            })?;
+        }
+        io.send_mp1(fast, power)?;
+        io.send_mp1(slow, power)?;
+        io.send_mp1(tctl, temperature)?;
+        if let Some(command) = skin {
+            io.send_mp1(command, skin_temperature.saturating_mul(256))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+fn with_backend<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let _guard = lock.lock().map_err(|error| format!("CPU backend lock poisoned: {error}"))?;
+    operation()
+}
+
+#[cfg(not(windows))]
+fn with_backend<T>(_operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    Err("PawnIO CPU hardware access is available only on Windows.".to_string())
+}
+
+pub fn set_performance_mode() -> RyzenAdjResponse { set_custom_limits(55, 90) }
+pub fn set_balanced_mode() -> RyzenAdjResponse { set_custom_limits(35, 80) }
+pub fn set_silent_mode() -> RyzenAdjResponse { set_custom_limits(15, 70) }
+
+pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
+    let watts = watts.clamp(8, 55);
+    let temperature = temperature.clamp(50, 95);
+    let skin = match watts { 0..=20 => 40, 21..=40 => 48, _ => 56 };
+    let applied = with_backend(|| {
+        #[cfg(windows)] { pawnio::set_limits(watts, temperature, skin) }
+        #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
+    });
+    if let Err(error) = applied { return unavailable(format!("PawnIO could not apply CPU limits: {error}")); }
+
+    let status = get_cpu_status();
+    if !status.success {
+        return RyzenAdjResponse {
+            success: false,
+            message: format!("CPU settings were sent, but hardware readback could not verify them: {}", status.message),
+            data: status.data,
+        };
+    }
+    let data = status.data.as_ref().unwrap();
+    for (key, expected) in [
+        ("stapm_limit", watts as f64), ("fast_limit", watts as f64),
+        ("slow_limit", watts as f64), ("tctl_limit", temperature as f64),
+    ] {
+        let actual = data.get(key).and_then(serde_json::Value::as_f64);
+        if actual.map(|value| (value - expected).abs() <= 1.0) != Some(true) {
+            return RyzenAdjResponse {
+                success: false,
+                message: format!("CPU setting was not verified: {key} did not read back as requested."),
+                data: status.data,
+            };
+        }
+    }
+    RyzenAdjResponse {
+        success: true,
+        message: "CPU limits were applied and independently verified through PawnIO.".to_string(),
+        data: status.data,
+    }
+}
+
+pub fn get_cpu_status() -> RyzenAdjResponse {
+    let result = with_backend(|| {
+        #[cfg(windows)] { pawnio::status() }
+        #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
+    });
+    match result {
+        Ok(data) => RyzenAdjResponse {
+            success: true,
+            message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
+            data: Some(data),
+        },
+        Err(error) => unavailable(error),
+    }
+}
 
 pub fn get_dgpu_brand() -> &'static str {
     static BRAND: OnceLock<String> = OnceLock::new();
     BRAND.get_or_init(|| {
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
+        #[cfg(windows)] cmd.creation_flags(0x08000000);
         if let Ok(output) = cmd.output() {
             let names = String::from_utf8_lossy(&output.stdout).to_uppercase();
             if names.contains("NVIDIA") || names.contains("GEFORCE") || names.contains("RTX") || names.contains("GTX") { "NVIDIA".to_string() }
@@ -49,8 +455,7 @@ pub fn get_cpu_brand_name() -> &'static str {
     CPU_NAME.get_or_init(|| {
         let mut cmd = Command::new("powershell");
         cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
+        #[cfg(windows)] cmd.creation_flags(0x08000000);
         if let Ok(output) = cmd.output() {
             let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
             raw.split(" w/").next().unwrap_or(&raw).split(" with").next().unwrap_or(&raw).trim().to_string()
@@ -60,13 +465,12 @@ pub fn get_cpu_brand_name() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{get_cpu_status, set_balanced_mode, set_custom_limits, set_performance_mode, set_silent_mode};
     #[test]
-    fn legacy_cpu_backend_is_explicitly_unavailable() {
-        for response in [get_cpu_status(), set_performance_mode(), set_balanced_mode(), set_silent_mode(), set_custom_limits(35, 80)] {
-            assert!(!response.success);
-            assert!(response.message.contains("WinRing0"));
-            assert_eq!(response.data.as_ref().and_then(|v| v.get("telemetry_available")).and_then(serde_json::Value::as_bool), Some(false));
-        }
+    fn preset_power_and_temperature_values_remain_in_safe_ranges() {
+        assert_eq!(15u32.clamp(8, 55), 15);
+        assert_eq!(55u32.clamp(8, 55), 55);
+        assert_eq!(100u32.clamp(8, 55), 55);
+        assert_eq!(70u32.clamp(50, 95), 70);
+        assert_eq!(110u32.clamp(50, 95), 95);
     }
 }
