@@ -47,11 +47,10 @@ pub fn apply_fan_mode(mode: &str) -> Result<String, String> {
         })
         .unwrap_or_else(|| std::path::PathBuf::from("OmenHwCtl.ps1"));
 
-    // PowerShell single-quoted strings escape embedded quotes by doubling them.
-    let escaped_script_path = script_path.to_string_lossy().replace('\'', "''");
-    let full_command = format!("& '{}' -SetFanLevel '{}'", escaped_script_path, level);
-
-    match crate::core::ps_session::run_command(&full_command) {
+    match crate::core::ps_session::run_script(
+        &script_path,
+        &["-SetFanLevel", level.as_str()],
+    ) {
         Ok(output) if output.contains("+ OK") && !output.contains("- Failed:") => {
             crate::core::logger::add_log(&format!(
                 "Fan Mode - Applied Level [{}], Mode [{}], output: {}",
