@@ -652,7 +652,15 @@ export class SettingsPanelComponent implements OnInit {
       return;
     }
 
-    await this.updateWidgetLayout();
+    try {
+      await this.updateWidgetLayout();
+    } catch (error) {
+      console.error('Widget settings were saved, but the running widget could not be refreshed', error);
+      this.showToast.emit({
+        message: 'Settings saved, but the widget could not be refreshed.',
+        type: 'error'
+      });
+    }
   }
 
   async toggleAutostart(): Promise<void> {
