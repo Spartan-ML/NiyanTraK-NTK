@@ -9,6 +9,9 @@ use std::os::windows::process::CommandExt;
 pub struct PsSession {
     child: Child,
     stdout_reader: BufReader<std::process::ChildStdout>,
+    // Keep the drain thread alive for the lifetime of the session. Dropping a
+    // JoinHandle detaches it; the pipe closes when the child process exits.
+    _stderr_drain: std::thread::JoinHandle<()>,
 }
 
 impl PsSession {
@@ -26,10 +29,22 @@ impl PsSession {
         let stdout = child.stdout.take().ok_or_else(|| {
             std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stdout")
         })?;
+        let mut stderr = child.stderr.take().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stderr")
+        })?;
+
+        // A piped stderr stream must be consumed continuously. Otherwise a
+        // verbose PowerShell/native command can fill the OS pipe and block the
+        // child before it writes the stdout completion marker.
+        let stderr_drain = std::thread::spawn(move || {
+            let mut sink = std::io::sink();
+            let _ = std::io::copy(&mut stderr, &mut sink);
+        });
 
         Ok(Self {
             child,
             stdout_reader: BufReader::new(stdout),
+            _stderr_drain: stderr_drain,
         })
     }
 
