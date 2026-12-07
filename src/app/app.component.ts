@@ -403,6 +403,7 @@ export class AppComponent implements OnInit, OnDestroy {
       tempLimit:    limits?.tctl_limit ?? 0,
       stapm:        limits?.stapm_value ?? 0,
       stapmLimit:   limits?.stapm_limit ?? 0,
+      stapmBiosControlled: limits?.stapm_bios_controlled ?? false,
       stapmTime:    limits?.stapm_time ?? 0,
       apuSkin:      limits?.apu_skin_value ?? 0,
       apuSkinLimit: limits?.apu_skin_limit ?? 0,
