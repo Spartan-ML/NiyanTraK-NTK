@@ -396,12 +396,15 @@ pub fn get_dgpu_brand() -> &'static str {
 fn verify_requested_limits(args: &[&str], status: &RyzenAdjResponse) -> Result<serde_json::Value, String> {
     let mut expected_power_w = None;
     let mut expected_temp_c = None;
+    let mut expected_apu_skin_temp = None;
 
     for arg in args {
         if let Some(value) = arg.strip_prefix("--stapm-limit=") {
             expected_power_w = value.parse::<f64>().ok().map(|mw| mw / 1000.0);
         } else if let Some(value) = arg.strip_prefix("--tctl-temp=") {
             expected_temp_c = value.parse::<f64>().ok();
+        } else if let Some(value) = arg.strip_prefix("--apu-skin-temp=") {
+            expected_apu_skin_temp = value.parse::<f64>().ok();
         }
     }
 
@@ -439,6 +442,17 @@ fn verify_requested_limits(args: &[&str], status: &RyzenAdjResponse) -> Result<s
             return Err(format!(
                 "{} read back as {:.1}, expected {:.1} (tolerance ±{:.1}).",
                 key, actual, expected, tolerance
+            ));
+        }
+    }
+
+    if let Some(expected) = expected_apu_skin_temp {
+        let actual = read_number("apu_skin_limit")?;
+        observed.insert("apu_skin_limit".to_string(), json!(actual));
+        if (actual - expected).abs() > 1.0 {
+            return Err(format!(
+                "apu_skin_limit read back as {:.1}, expected {:.1} (tolerance ±1.0).",
+                actual, expected
             ));
         }
     }
@@ -637,4 +651,62 @@ fn parse_line_value(line: &str) -> Option<f64> {
         }
     }
     None
+}
+
+
+#[cfg(test)]
+mod verification_tests {
+    use super::{verify_requested_limits, RyzenAdjResponse};
+    use serde_json::json;
+
+    fn status(power: f64, temperature: f64, skin: f64) -> RyzenAdjResponse {
+        RyzenAdjResponse {
+            success: true,
+            message: "ok".to_string(),
+            data: Some(json!({
+                "stapm_limit": power,
+                "fast_limit": power,
+                "slow_limit": power,
+                "tctl_limit": temperature,
+                "apu_skin_limit": skin
+            })),
+        }
+    }
+
+    const REQUEST: [&str; 5] = [
+        "--stapm-limit=35000",
+        "--fast-limit=35000",
+        "--slow-limit=35000",
+        "--tctl-temp=80",
+        "--apu-skin-temp=56",
+    ];
+
+    #[test]
+    fn accepts_matching_live_hardware_values() {
+        assert!(verify_requested_limits(&REQUEST, &status(35.0, 80.0, 56.0)).is_ok());
+    }
+
+    #[test]
+    fn rejects_mismatched_live_hardware_values() {
+        assert!(verify_requested_limits(&REQUEST, &status(25.0, 80.0, 56.0)).is_err());
+        assert!(verify_requested_limits(&REQUEST, &status(35.0, 75.0, 56.0)).is_err());
+        assert!(verify_requested_limits(&REQUEST, &status(35.0, 80.0, 48.0)).is_err());
+    }
+
+    #[test]
+    fn rejects_unavailable_or_incomplete_readback() {
+        let unavailable = RyzenAdjResponse {
+            success: false,
+            message: "readback failed".to_string(),
+            data: None,
+        };
+        assert!(verify_requested_limits(&REQUEST, &unavailable).is_err());
+
+        let incomplete = RyzenAdjResponse {
+            success: true,
+            message: "ok".to_string(),
+            data: Some(json!({ "stapm_limit": 35.0 })),
+        };
+        assert!(verify_requested_limits(&REQUEST, &incomplete).is_err());
+    }
 }
