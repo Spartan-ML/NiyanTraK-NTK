@@ -321,6 +321,7 @@ mod pawnio {
 
         Ok(json!({
             "stapm_limit": read_positive(0x00, "STAPM limit")?,
+            "stapm_bios_controlled": code == 30,
             "stapm_value": read_power(0x04, "STAPM value")?,
             "fast_limit": read_positive(0x08, "fast PPT limit")?,
             "fast_value": read_power(0x0C, "fast PPT value")?,
@@ -364,12 +365,21 @@ mod pawnio {
         };
         let power = watts * 1_000;
         if let Err(error) = io.send_mp1(stapm, power) {
-            if matches!(code, 2 | 6 | 7 | 15 | 28) {
+            if code == 30 {
+                // HP Hawk Point firmware commonly locks STAPM independently of Fast/Slow PPT.
+                // Try the PSMU path, but do not block the independently adjustable limits.
+                if let Err(fallback) = io.send_psmu(0x31, power) {
+                    crate::core::logger::add_log(&format!(
+                        "PawnIO: Hawk Point STAPM remains firmware controlled (MP1: {error}; PSMU: {fallback})."
+                    ));
+                }
+            } else if matches!(code, 2 | 6 | 7 | 15 | 28) {
                 return Err(format!("STAPM command failed: {error}"));
+            } else {
+                io.send_psmu(0x31, power).map_err(|fallback| {
+                    format!("STAPM command failed through MP1 ({error}) and PSMU fallback ({fallback}).")
+                })?;
             }
-            io.send_psmu(0x31, power).map_err(|fallback| {
-                format!("STAPM command failed through MP1 ({error}) and PSMU fallback ({fallback}).")
-            })?;
         }
         io.send_mp1(fast, power)?;
         io.send_mp1(slow, power)?;
@@ -447,10 +457,17 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
         };
     }
     let data = status.data.as_ref().unwrap();
-    for (key, expected) in [
-        ("stapm_limit", watts as f64), ("fast_limit", watts as f64),
-        ("slow_limit", watts as f64), ("tctl_limit", temperature as f64),
-    ] {
+    let code = data.get("cpu_code_name").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let mut checks = vec![
+        ("fast_limit", watts as f64),
+        ("slow_limit", watts as f64),
+        ("tctl_limit", temperature as f64),
+    ];
+    // HP Hawk Point systems may expose STAPM as a firmware-controlled fixed ceiling.
+    if code != 30 {
+        checks.insert(0, ("stapm_limit", watts as f64));
+    }
+    for (key, expected) in checks {
         let actual = data.get(key).and_then(serde_json::Value::as_f64);
         if actual.map(|value| (value - expected).abs() <= 1.0) != Some(true) {
             return RyzenAdjResponse {
@@ -460,9 +477,14 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
             };
         }
     }
+    let message = if code == 30 {
+        "Fast/slow PPT and Tctl limits were applied and verified through PawnIO. STAPM is firmware-controlled on this Hawk Point system."
+    } else {
+        "CPU limits were applied and independently verified through PawnIO."
+    };
     RyzenAdjResponse {
         success: true,
-        message: "CPU limits were applied and independently verified through PawnIO.".to_string(),
+        message: message.to_string(),
         data: status.data,
     }
 }
