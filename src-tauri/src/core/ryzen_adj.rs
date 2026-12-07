@@ -304,8 +304,12 @@ mod pawnio {
         let (version, values) = io.power_table()?;
         let (tctl_limit_offset, tctl_value_offset) = tctl_offsets(version)
             .ok_or_else(|| format!("Unsupported AMD PM table version 0x{version:08X}; CPU telemetry is unavailable for this model."))?;
-        let read = |offset: usize, label: &str| -> Result<f64, String> {
+        let read_positive = |offset: usize, label: &str| -> Result<f64, String> {
             float_at(&values, offset).filter(|value| *value > 0.0)
+                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
+        };
+        let read_power = |offset: usize, label: &str| -> Result<f64, String> {
+            float_at(&values, offset)
                 .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
         };
         let timers = timer_offsets(version)
@@ -321,16 +325,16 @@ mod pawnio {
         } else { (0.0, 0.0, 0.0, 0.0) };
 
         Ok(json!({
-            "stapm_limit": read(0x00, "STAPM limit")?,
-            "stapm_value": read(0x04, "STAPM value")?,
-            "fast_limit": read(0x08, "fast PPT limit")?,
-            "fast_value": read(0x0C, "fast PPT value")?,
-            "slow_limit": read(0x10, "slow PPT limit")?,
-            "slow_value": read(0x14, "slow PPT value")?,
+            "stapm_limit": read_positive(0x00, "STAPM limit")?,
+            "stapm_value": read_power(0x04, "STAPM value")?,
+            "fast_limit": read_positive(0x08, "fast PPT limit")?,
+            "fast_value": read_power(0x0C, "fast PPT value")?,
+            "slow_limit": read_positive(0x10, "slow PPT limit")?,
+            "slow_value": read_power(0x14, "slow PPT value")?,
             "stapm_time": timers.0,
             "slow_time": timers.1,
-            "tctl_limit": read(tctl_limit_offset, "CPU temperature limit")?,
-            "tctl_value": read(tctl_value_offset, "CPU temperature")?,
+            "tctl_limit": read_positive(tctl_limit_offset, "CPU temperature limit")?,
+            "tctl_value": read_positive(tctl_value_offset, "CPU temperature")?,
             "apu_skin_limit": apu_limit,
             "apu_skin_value": apu_value,
             "dgpu_skin_limit": dgpu_limit,
