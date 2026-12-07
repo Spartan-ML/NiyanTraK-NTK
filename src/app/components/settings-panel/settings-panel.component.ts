@@ -677,8 +677,9 @@ export class SettingsPanelComponent implements OnInit {
       this.settings.startOnStartup = !requestedValue;
       try {
         await invoke('set_autostart', { enabled: !requestedValue });
+        await this.saveSettings();
       } catch (rollbackError) {
-        console.error('Failed to restore OS autostart setting', rollbackError);
+        console.error('Failed to restore autostart settings', rollbackError);
       }
       this.showToast.emit({ message: 'Failed to update autostart: ' + error, type: 'error' });
     }
