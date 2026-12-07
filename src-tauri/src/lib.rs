@@ -282,14 +282,177 @@ async fn set_cpu_tdp(value: u32, temp_limit: Option<u32>) -> RyzenAdjResponse {
     set_custom_limits(value, t_limit)
 }
 
+fn validate_custom_presets(presets_json: &str) -> Result<(), String> {
+    if presets_json.len() > 64 * 1024 {
+        return Err("Custom preset data exceeds the 64 KB limit.".to_string());
+    }
+
+    let presets: serde_json::Value = serde_json::from_str(presets_json)
+        .map_err(|error| format!("Invalid custom preset JSON: {}", error))?;
+    let presets = presets.as_array()
+        .ok_or_else(|| "Custom presets must be a JSON array.".to_string())?;
+
+    if presets.len() > 50 {
+        return Err("A maximum of 50 custom presets is supported.".to_string());
+    }
+
+    let mut ids = std::collections::HashSet::new();
+    for (index, preset) in presets.iter().enumerate() {
+        let field_error = |field: &str, reason: &str| {
+            format!("Custom preset {} has an invalid {}: {}.", index + 1, field, reason)
+        };
+
+        let object = preset.as_object()
+            .ok_or_else(|| field_error("entry", "expected an object"))?;
+
+        let name = object.get("name").and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 64)
+            .ok_or_else(|| field_error("name", "must be a non-empty string of at most 64 characters"))?;
+
+        if !ids.insert(name.to_lowercase()) {
+            return Err(field_error("name", "duplicate preset ID"));
+        }
+
+        let label = object.get("label").and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && value.len() <= 40)
+            .ok_or_else(|| field_error("label", "must be a non-empty string of at most 40 characters"))?;
+
+        let _ = label;
+
+        let power = object.get("powerLimit").and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && (8.0..=55.0).contains(value))
+            .ok_or_else(|| field_error("powerLimit", "must be between 8 and 55 watts"))?;
+
+        let _ = power;
+
+        object.get("tempLimit").and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && (50.0..=95.0).contains(value))
+            .ok_or_else(|| field_error("tempLimit", "must be between 50 and 95 degrees Celsius"))?;
+
+        object.get("fanLevel").and_then(serde_json::Value::as_u64)
+            .filter(|value| *value <= 39)
+            .ok_or_else(|| field_error("fanLevel", "must be an integer between 0 and 39"))?;
+
+        let fan = object.get("fan").and_then(serde_json::Value::as_str)
+            .ok_or_else(|| field_error("fan", "must be a string"))?;
+        if fan != "manual" {
+            return Err(field_error("fan", "custom presets must use manual fan control"));
+        }
+
+        object.get("fanLabel").and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= 32)
+            .ok_or_else(|| field_error("fanLabel", "must be a non-empty string of at most 32 characters"))?;
+
+        if object.get("isCustom").and_then(serde_json::Value::as_bool) != Some(true) {
+            return Err(field_error("isCustom", "must be true"));
+        }
+
+        if let Some(is_pinned) = object.get("isPinned") {
+            if !is_pinned.is_boolean() {
+                return Err(field_error("isPinned", "must be a boolean when provided"));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 #[tauri::command]
 async fn save_custom_presets(app: tauri::AppHandle, presets: String) -> Result<String, String> {
+    validate_custom_presets(&presets)?;
+
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create AppData folder: {}", e))?;
     let presets_path = app_dir.join("custom_presets.json");
     std::fs::write(&presets_path, presets)
         .map_err(|e| format!("Failed to write preset config: {}", e))?;
     Ok("Custom presets saved successfully.".to_string())
+}
+
+#[tauri::command]
+async fn load_custom_presets(app: tauri::AppHandle) -> Result<String, String> {
+    let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let presets_path = app_dir.join("custom_presets.json");
+    if !presets_path.exists() {
+        return Ok("[]".to_string());
+    }
+
+    let content = std::fs::read_to_string(&presets_path)
+        .map_err(|e| format!("Failed to read preset config: {}", e))?;
+    validate_custom_presets(&content)
+        .map_err(|error| format!("Saved custom presets are invalid ({}). The preset file was left unchanged.", error))?;
+    Ok(content)
+}
+
+#[cfg(test)]
+mod custom_preset_validation_tests {
+    use super::validate_custom_presets;
+
+    const VALID_PRESET: &str = r#"[
+        {
+            "name": "custom_123",
+            "powerLimit": 35,
+            "fan": "manual",
+            "fanLevel": 20,
+            "fanLabel": "1200 RPM",
+            "label": "Quiet Work",
+            "isCustom": true,
+            "tempLimit": 80
+        }
+    ]"#;
+
+    #[test]
+    fn accepts_valid_custom_presets_and_empty_list() {
+        assert!(validate_custom_presets(VALID_PRESET).is_ok());
+        assert!(validate_custom_presets("[]").is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_json_and_non_array_data() {
+        assert!(validate_custom_presets("{").is_err());
+        assert!(validate_custom_presets(r#"{"name":"custom_1"}"#).is_err());
+    }
+
+    #[test]
+    fn rejects_missing_fields_and_out_of_range_values() {
+        assert!(validate_custom_presets(r#"[{"name":"custom_1"}]"#).is_err());
+
+        let invalid_power = VALID_PRESET.replace(r#""powerLimit": 35"#, r#""powerLimit": 100"#);
+        assert!(validate_custom_presets(&invalid_power).is_err());
+
+        let invalid_temp = VALID_PRESET.replace(r#""tempLimit": 80"#, r#""tempLimit": 110"#);
+        assert!(validate_custom_presets(&invalid_temp).is_err());
+
+        let invalid_fan = VALID_PRESET.replace(r#""fanLevel": 20"#, r#""fanLevel": 50"#);
+        assert!(validate_custom_presets(&invalid_fan).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_ids_and_invalid_metadata() {
+        let duplicate = VALID_PRESET.replace(
+            r#"        }
+    ]"#,
+            r#"        },
+        {
+            "name": "CUSTOM_123",
+            "powerLimit": 30,
+            "fan": "manual",
+            "fanLevel": 18,
+            "fanLabel": "1000 RPM",
+            "label": "Another",
+            "isCustom": true,
+            "tempLimit": 75
+        }
+    ]"#
+        );
+        assert!(validate_custom_presets(&duplicate).is_err());
+
+        let invalid_pin = VALID_PRESET.replace(r#""tempLimit": 80"#, r#""tempLimit": 80,
+            "isPinned": "yes""#);
+        assert!(validate_custom_presets(&invalid_pin).is_err());
+    }
 }
 
 #[tauri::command]
