@@ -151,7 +151,8 @@ mod pawnio {
             }
 
             let mut instance = Self { handle, code_name: u32::MAX, smu_version: 0 };
-            instance.code_name = instance.execute("ioctl_get_code_name", &[], 1)?[0] as u32;
+            instance.code_name = instance.execute("ioctl_get_code_name", &[], 1)?
+                .first().copied().ok_or_else(|| "PawnIO returned no CPU code name.".to_string())? as u32;
             instance.smu_version = instance.execute("ioctl_get_smu_version", &[], 1)
                 .ok().and_then(|values| values.first().copied()).unwrap_or(0) as u32;
             Ok(instance)
@@ -198,12 +199,11 @@ mod pawnio {
             // RyzenAdj's mailbox protocol clears the response register before each request.
             // Do not wait for a non-zero idle response: firmware may leave it at zero.
             self.write_register(m.response, 0)?;
-            let mut response = 0;
             for i in 0..6 {
                 self.write_register(m.arguments + i * 4, if i == 0 { value } else { 0 })?;
             }
             self.write_register(m.message, command)?;
-            response = 0;
+            let mut response = 0;
             for _ in 0..8_096 {
                 response = self.read_register(m.response)?;
                 if response != 0 { break; }

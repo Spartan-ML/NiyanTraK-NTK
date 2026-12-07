@@ -6,6 +6,7 @@ import { appConfig } from "./app/app.config";
 // Reuse a Tauri-approved stylesheet nonce for Angular's runtime-inserted component styles.
 const styleNonce =
   document.querySelector<HTMLLinkElement>('link[rel="stylesheet"][nonce]')?.nonce ??
+  document.querySelector<HTMLScriptElement>("script[nonce]")?.nonce ??
   document.querySelector<HTMLStyleElement>("style[nonce]")?.nonce ??
   null;
 

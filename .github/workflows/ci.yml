@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-\${{ github.workflow }}-\${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -129,7 +129,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          name: NiyanTraK \${{ github.ref_name }}
+          name: NiyanTraK ${{ github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
