@@ -195,15 +195,10 @@ mod pawnio {
         fn send_mp1(&mut self, command: u32, value: u32) -> Result<(), String> {
             let m = mp1_mailbox(self.code_name)
                 .ok_or_else(|| format!("MP1 mailbox is not mapped for CPU code name {}.", self.code_name))?;
-            let mut response = 0;
-            for _ in 0..8_096 {
-                response = self.read_register(m.response)?;
-                if response != 0 { break; }
-                thread::sleep(Duration::from_micros(50));
-            }
-            if response == 0 { return Err("MP1 mailbox was busy before command dispatch.".to_string()); }
-
+            // RyzenAdj's mailbox protocol clears the response register before each request.
+            // Do not wait for a non-zero idle response: firmware may leave it at zero.
             self.write_register(m.response, 0)?;
+            let mut response = 0;
             for i in 0..6 {
                 self.write_register(m.arguments + i * 4, if i == 0 { value } else { 0 })?;
             }
@@ -344,7 +339,7 @@ mod pawnio {
             "pawnio_version": "0.2.12",
             "ryzen_smu_version": smu_version,
             "cpu_code_name": code,
-            "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33 | 34),
+            "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33),
             "pm_table_version": version,
             "telemetry_available": true
         }))
@@ -363,7 +358,7 @@ mod pawnio {
             1 | 13 | 22 => (0x14, 0x15, 0x16, 0x19, Some(0x38)),
             10 | 12 | 23 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
             24 => (0x14, 0x15, 0x16, 0x19, None),
-            31 | 32 | 33 | 34 => (0x14, 0x15, 0x16, 0x19, None),
+            31 | 32 | 33 => (0x14, 0x15, 0x16, 0x19, None),
             28 => (0x4F, 0x3E, 0x5F, 0x3F, None),
             _ => return Err(format!("CPU code name {code} is not supported for power tuning.")),
         };
