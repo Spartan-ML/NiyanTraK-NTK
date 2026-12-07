@@ -1,12 +1,12 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
-@Component({selector:'app-top-bar',standalone:true,imports:[CommonModule],template:\`
+@Component({selector:'app-top-bar',standalone:true,imports:[CommonModule],template:`
 <header class="topbar">
   <div class="title-group"><div class="window-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></div><div class="title-copy"><span class="application-title">NiyanTraK</span><span class="hardware-name" *ngIf="cpuName">{{cpuName}}</span></div></div>
   <div class="header-status"><span class="profile-indicator"></span><span class="profile-name">{{activeProfileLabel||'Manual'}}</span><span class="status-divider"></span><span class="system-status">{{statusText}}</span><span *ngIf="unsavedChanges" class="unsaved-indicator">Unsaved changes</span></div>
   <div class="header-actions"><div *ngIf="activeToast" class="toast-status" [class.toast-status--success]="activeToast.type==='success'" [class.toast-status--error]="activeToast.type==='error'"><span class="toast-status-dot"></span>{{activeToast.message}}</div><button *ngIf="isAboutPage" type="button" class="back-button" (click)="goBack()">← Back</button></div>
 </header>
-\`,styles:[\`
+`,styles:[`
 :host{display:block;flex:0 0 64px;min-height:64px}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:20px;height:64px;padding:0 24px;border-bottom:1px solid var(--ntk-color-border);background:var(--ntk-color-surface)}
 .title-group{display:flex;align-items:center;gap:12px;min-width:0}
@@ -21,7 +21,7 @@ import { CommonModule } from '@angular/common';
 .toast-status--success{color:var(--ntk-color-success)}.toast-status--error{color:var(--ntk-color-danger)}.toast-status-dot{display:inline-block;width:6px;height:6px;margin-right:7px;border-radius:50%;background:currentColor;vertical-align:middle}
 .back-button{padding:7px 11px;border:1px solid var(--ntk-color-border-strong);border-radius:var(--ntk-radius-md);background:var(--ntk-color-surface-raised);color:var(--ntk-color-text-primary);font-size:11px;cursor:pointer}.back-button:hover{border-color:var(--ntk-color-accent)}
 @media(max-width:720px){:host{flex-basis:58px;min-height:58px}.topbar{height:58px;padding:0 12px;gap:8px}.hardware-name,.system-status,.status-divider,.header-actions{display:none}.header-status{padding:7px 9px}}
-\`]}
+`]}
 )
 export class TopBarComponent{
 @Input() statusText='';@Input() activeProfileLabel='';@Input() activeToast:any=null;@Input() cpuName='';@Input() unsavedChanges=false;@Input() isAboutPage=false;

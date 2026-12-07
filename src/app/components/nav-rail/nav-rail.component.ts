@@ -1,7 +1,7 @@
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { CommonModule } from '@angular/common';
 type AppPage='quick'|'monitoring'|'fancurve'|'stress'|'settings'|'about';
-@Component({selector:'app-nav-rail',standalone:true,imports:[CommonModule],template:\`
+@Component({selector:'app-nav-rail',standalone:true,imports:[CommonModule],template:`
 <aside class="sidebar">
   <div class="sidebar-brand"><img src="assets/icons/Workmark-transparent-2.png" alt="NiyanTraK"/><div class="brand-copy"><span class="brand-name">NIYANTRAK</span><span class="brand-caption">HARDWARE CONTROL</span></div></div>
   <div class="nav-section-label">WORKSPACE</div>
@@ -19,7 +19,7 @@ type AppPage='quick'|'monitoring'|'fancurve'|'stress'|'settings'|'about';
   </nav>
   <div class="sidebar-bottom"><button type="button" class="widget-action" (click)="toggleWidget.emit()" title="Toggle desktop companion widget"><span class="nav-icon">▣</span><span>Desktop widget</span><span class="external-mark">↗</span></button></div>
 </aside>
-\`,styles:[\`
+`,styles:[`
 :host{display:block;flex:0 0 224px;min-width:224px;height:100%}
 .sidebar{display:flex;flex-direction:column;width:100%;height:100%;padding:22px 14px 14px;border-right:1px solid var(--ntk-color-border);background:var(--ntk-color-surface)}
 .sidebar-brand{display:flex;align-items:center;gap:10px;min-height:48px;margin:0 8px 34px}
@@ -35,7 +35,7 @@ type AppPage='quick'|'monitoring'|'fancurve'|'stress'|'settings'|'about';
 .sidebar-spacer{flex:1;min-height:28px}.sidebar-bottom{margin-top:18px;padding-top:12px;border-top:1px solid var(--ntk-color-border)}
 .widget-action{min-height:40px;font-size:11px}.external-mark{margin-left:auto;color:var(--ntk-color-text-muted)}
 @media(max-width:850px){:host{flex-basis:64px;min-width:64px}.sidebar{align-items:center;padding:14px 7px}.sidebar-brand{margin:0 0 28px}.sidebar-brand img{width:38px}.brand-copy,.nav-section-label,.nav-item>span:not(.nav-icon):not(.nav-indicator),.widget-action>span:not(.nav-icon){display:none}.nav-list{width:100%}.nav-item,.widget-action{justify-content:center;padding:0}.sidebar-bottom{width:100%}}
-\`]}
+`]}
 )
 export class NavRailComponent{
 @Input() activePage:AppPage='quick';@Input() stressActive=false;

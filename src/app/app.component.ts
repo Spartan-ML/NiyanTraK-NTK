@@ -44,7 +44,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
     AboutPanelComponent,
     DiagnosticsPanelComponent
   ],
-  template: \`
+  template: `
     <ng-container *ngIf="isWidget; else fullAppShell"><app-widget></app-widget></ng-container>
     <ng-template #fullAppShell>
       <app-warning-modal *ngIf="showWarningModal" [systemInfo]="systemInfo" (accepted)="onWarningAccepted()" (exit)="onWarningExit()"></app-warning-modal>
@@ -85,8 +85,8 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
         <div class="toaster" aria-live="polite" aria-atomic="true"><div *ngFor="let toast of toasts" class="toast" [class.toast--success]="toast.type === 'success'" [class.toast--error]="toast.type === 'error'" [class.toast--info]="toast.type === 'info'"><span class="toast-indicator"></span><span>{{ toast.message }}</span></div></div>
       </div>
     </ng-template>
-  \`,
-  styles: [\`
+  `,
+  styles: [`
     :host{display:block;width:100%;height:100%;min-height:0}
     .app-shell{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;overflow:hidden;background:var(--ntk-color-canvas);color:var(--ntk-color-text-primary);font-family:var(--ntk-font-sans);font-size:var(--ntk-text-sm)}
     .main-container{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
@@ -116,7 +116,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
     .toast--success .toast-indicator{background:var(--ntk-color-success)}.toast--error .toast-indicator{background:var(--ntk-color-danger)}
     @media(max-width:1050px){.overview-controls{grid-template-columns:minmax(0,1fr)}}
     @media(max-width:720px){.viewport{padding:var(--ntk-space-4)}.page-heading{align-items:flex-start;flex-direction:column;margin-bottom:var(--ntk-space-6)}.section-heading{align-items:flex-start;flex-direction:column}.overview-section{margin-bottom:var(--ntk-space-6)}}
-  \`],})
+  `],})
 export class AppComponent implements OnInit, OnDestroy {
   private ryzenService = inject(RyzenService);
   private fanCurveService = inject(FanCurveService);
