@@ -1,9 +1,9 @@
 # NiyanTraK (NTK) (Only Ryzen CPU support for now)
 
 > [!WARNING]
-> **SAFETY & LIABILITY DISCLAIMER:** This utility is capable of overriding low-level CPU power borders and Embedded Controller fan curves. Setting values incorrectly can cause thermal throttling or instability. By using this software, you assume all risks. The developer is NOT responsible for any hardware damage or data loss.
+> **SAFETY & LIABILITY DISCLAIMER:** Manual HP Embedded Controller fan control is currently available. CPU power tuning and temperature-driven automation are disabled pending a safer hardware backend. Use fan controls responsibly; the developer is not responsible for hardware damage or data loss.
 
-NiyanTraK is a premium, open-source Windows hardware utility designed to customize CPU power limits and fan speeds on HP Victus, Omen, and Pavilion Gaming series laptops.
+NiyanTraK is an open-source Windows hardware utility for HP Victus, Omen, and Pavilion Gaming laptops. Manual HP fan control is currently available; CPU power tuning is temporarily disabled pending a safer hardware backend.
 
 > [!NOTE]
 > **SECURITY NOTICE:** The legacy RyzenAdj/WinRing0 backend has been removed because it relied on a vulnerable kernel driver (CVE-2020-14979). CPU power tuning, CPU temperature telemetry, Smart Auto fan curves, and temperature-dependent stress testing are temporarily disabled until a reviewed, safer hardware-access backend is available. Manual HP fan control remains available. Do not restore or whitelist the old driver.
@@ -38,7 +38,7 @@ The utility has been successfully tested on the following laptop models:
 
 ## Telemetry & Debug Logs
 
-All diagnostic logs, thermal decisions, and RyzenAdj telemetry exports are saved in your user profile's standard documents folder:
+Application diagnostic logs and exported reports are saved in your user profile's standard documents folder:
 
 * **Log Export Directory:** `%USERPROFILE%\Documents\NTK\` (`C:\Users\<YourUsername>\Documents\NTK\`)
 
@@ -110,7 +110,7 @@ This project is licensed under the [GPL-3.0 License](LICENSE) - see the LICENSE 
 
 NiyanTraK relies on and is inspired by the following open-source hardware projects:
 
-- **[RyzenAdj](https://github.com/FlyGoat/RyzenAdj)** (`https://github.com/FlyGoat/RyzenAdj`): Developed by FlyGoat and contributors (licensed under LGPL-3.0). It provides the underlying raw AMD APU power boundary registers control.
+- **[RyzenAdj](https://github.com/FlyGoat/RyzenAdj)** (historical dependency): Previously used for AMD APU power-limit control. The integration has been removed because its bundled Windows backend relied on the vulnerable WinRing0 driver.
 - **[OmenHwCtl](https://github.com/GeographicCone/OmenHwCtl)** (`https://github.com/GeographicCone/OmenHwCtl`): Developed by GeographicCone and contributors. It provides the underlying HP BIOS WMI Embedded Controller commands (`OmenHwCtl.ps1`) for fan control operations.
 - **[fanControl](https://github.com/Giacomix02/fanControl)** (`https://github.com/Giacomix02/fanControl`): Developed by Giacomix02. This project served as the initial reference and introduced us to utilizing OmenHwCtl Embedded Controller command mappings.
 
