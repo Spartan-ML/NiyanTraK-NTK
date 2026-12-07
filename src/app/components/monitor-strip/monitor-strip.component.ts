@@ -39,20 +39,20 @@ export interface ShowLineConfig {
               <!-- Left: Wattage numbers column -->
               <div class="live-wattage-col">
                 <div class="live-watt-row" style="display: flex; align-items: baseline; gap: 4px;">
-                  <span class="live-watt-val" style="font-variant-numeric: tabular-nums;">{{ metrics.fastPpt | number:'1.0-0' }}W</span>
-                  <span class="live-watt-limit" style="font-size: 11px; color: #888;">/ {{ activeLimit }}W</span>
+                  <span class="live-watt-val" style="font-variant-numeric: tabular-nums;">{{ metrics.fastPpt | number:'1.0-1' }}W</span>
+                  <span class="live-watt-limit" style="font-size: 11px; color: #888;">/ {{ activeLimit | number:'1.0-1' }}W</span>
                 </div>
                 <div class="live-meta-row" style="display: flex; align-items: center; gap: 6px; margin-top: 1px;">
                   <span class="scheme-badge" [class]="'scheme-badge--' + activeScheme.replace(' ', '-').toLowerCase()" style="font-size: 8px; padding: 2px 5px; font-weight: 700; border-radius: 4px; border: 1px solid transparent; text-transform: uppercase; letter-spacing: 0.05em;">
                     ⚡ {{ activeScheme }}
                   </span>
                   <span class="monitor-peak" *ngIf="peakPower > 0" [style.color]="metricColor(peakPower, activeLimit)" style="margin-left: 0; font-size: 9px; font-weight: 600;">
-                    ↑ {{ peakPower }}W
+                    ↑ {{ peakPower | number:'1.0-1' }}W
                   </span>
                 </div>
-                <div class="monitor-constants-row" style="display: flex; gap: 8px; font-size: 9px; color: #555; margin-top: 2px; font-weight: 500;">
-                  <span>STAPM: {{ metrics.stapmTime.toFixed(0) }}s</span>
-                  <span>Slow: {{ metrics.slowTime.toFixed(0) }}s</span>
+                <div class="monitor-constants-row" style="display: flex; flex-wrap: wrap; column-gap: 12px; row-gap: 3px; font-size: 10px; color: #777; margin-top: 3px; font-weight: 500; white-space: nowrap;">
+                  <span>STAPM timer: {{ metrics.stapmTime | number:'1.0-0' }}s</span>
+                  <span>Slow timer: {{ metrics.slowTime | number:'1.0-0' }}s</span>
                 </div>
               </div>
 
@@ -104,17 +104,17 @@ export interface ShowLineConfig {
                 <div class="limit-grid-item-inline" [class.limit-grid-item-inline--active]="activeScheme === 'FAST PPT'" (click)="toggleLine('fastPpt')" title="Toggle limit line" [style.opacity]="showLine.fastPpt ? 1 : 0.65">
                   <span class="limit-dot dot-fast" [class.dot--hidden]="!showLine.fastPpt"></span>
                   <span class="limit-lbl">Fast:</span>
-                  <span class="limit-val-new">{{ metrics.fastPptLimit }}W</span>
+                  <span class="limit-val-new">{{ metrics.fastPptLimit | number:'1.0-1' }}W</span>
                 </div>
                 <div class="limit-grid-item-inline" [class.limit-grid-item-inline--active]="activeScheme === 'SLOW PPT'" (click)="toggleLine('slowPpt')" title="Toggle limit line" [style.opacity]="showLine.slowPpt ? 1 : 0.65">
                   <span class="limit-dot dot-slow" [class.dot--hidden]="!showLine.slowPpt"></span>
                   <span class="limit-lbl">Slow:</span>
-                  <span class="limit-val-new">{{ metrics.slowPptLimit }}W</span>
+                  <span class="limit-val-new">{{ metrics.slowPptLimit | number:'1.0-1' }}W</span>
                 </div>
                 <div class="limit-grid-item-inline" [class.limit-grid-item-inline--active]="activeScheme === 'STAPM'" (click)="toggleLine('stapm')" style="margin-bottom: 0;" title="Toggle limit line" [style.opacity]="showLine.stapm ? 1 : 0.65">
                   <span class="limit-dot dot-stapm" [class.dot--hidden]="!showLine.stapm"></span>
                   <span class="limit-lbl">STAPM:</span>
-                  <span class="limit-val-new">{{ metrics.stapmLimit }}W</span>
+                  <span class="limit-val-new">{{ metrics.stapmLimit | number:'1.0-1' }}W<span *ngIf="metrics.stapmBiosControlled" title="This limit is controlled by system firmware"> · BIOS</span></span>
                 </div>
               </div>
             </div>
