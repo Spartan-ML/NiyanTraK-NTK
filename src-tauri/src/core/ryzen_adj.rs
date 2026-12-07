@@ -25,6 +25,7 @@ mod pawnio {
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
+    use std::sync::{Mutex, OnceLock};
     use std::thread;
     use std::time::Duration;
 
@@ -101,6 +102,21 @@ mod pawnio {
         code_name: u32,
         smu_version: u32,
     }
+
+    // The handle is accessed only while the singleton mutex is held.
+    unsafe impl Send for PawnIo {}
+
+    static PAWNIO_INSTANCE: OnceLock<Mutex<Option<PawnIo>>> = OnceLock::new();
+
+    fn with_instance<T>(operation: impl FnOnce(&mut PawnIo) -> Result<T, String>) -> Result<T, String> {
+        let instance_lock = PAWNIO_INSTANCE.get_or_init(|| Mutex::new(None));
+        let mut instance = instance_lock.lock().map_err(|error| format!("PawnIO instance lock poisoned: {error}"))?;
+        let _pci = PciMutex::acquire()?;
+        if instance.is_none() {
+            *instance = Some(PawnIo::load()?);
+        }
+        operation(instance.as_mut().expect("PawnIO instance initialized"))
+    }
     impl Drop for PawnIo {
         fn drop(&mut self) {
             if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
@@ -136,7 +152,8 @@ mod pawnio {
 
             let mut instance = Self { handle, code_name: u32::MAX, smu_version: 0 };
             instance.code_name = instance.execute("ioctl_get_code_name", &[], 1)?[0] as u32;
-            instance.smu_version = instance.execute("ioctl_get_smu_version", &[], 1)?[0] as u32;
+            instance.smu_version = instance.execute("ioctl_get_smu_version", &[], 1)
+                .ok().and_then(|values| values.first().copied()).unwrap_or(0) as u32;
             Ok(instance)
         }
 
@@ -281,8 +298,7 @@ mod pawnio {
     }
 
     pub fn status() -> Result<serde_json::Value, String> {
-        let _pci = PciMutex::acquire()?;
-        let mut io = PawnIo::load()?;
+        with_instance(|io| {
         let code = io.code_name;
         let smu_version = io.smu_version;
         let (version, values) = io.power_table()?;
@@ -324,14 +340,15 @@ mod pawnio {
             "pawnio_version": "0.2.12",
             "ryzen_smu_version": smu_version,
             "cpu_code_name": code,
+            "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33 | 34),
             "pm_table_version": version,
             "telemetry_available": true
         }))
+        })
     }
 
     pub fn set_limits(watts: u32, temperature: u32, skin_temperature: u32) -> Result<(), String> {
-        let _pci = PciMutex::acquire()?;
-        let mut io = PawnIo::load()?;
+        with_instance(|io| {
         let code = io.code_name;
         if mp1_mailbox(code).is_none() {
             return Err(format!("CPU code name {code} is not supported by the PawnIO MP1 backend."));
@@ -362,6 +379,7 @@ mod pawnio {
             io.send_mp1(command, skin_temperature.saturating_mul(256))?;
         }
         Ok(())
+        })
     }
 }
 
