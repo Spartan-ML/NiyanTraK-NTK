@@ -142,33 +142,37 @@ fn run_profile(profile: String) -> String {
 }
 
 #[tauri::command]
-fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> String {
-    let parsed_level = match mode.as_str() {
-        "silent" => 19,
-        "balanced" | "medium" => 30,
-        "high" | "turbo" => 34,
-        "max" => 39,
-        custom if custom.contains(':') => {
-            custom.split(':').next().and_then(|s| s.parse::<u32>().ok()).unwrap_or(0)
-        }
-        _ => 0,
-    };
-    if let Ok(mut smart_fan) = state.smart_fan.lock() {
-        if smart_fan.config.enabled {
-            smart_fan.config.enabled = false;
-            smart_fan.temp_history.clear();
-        }
-        smart_fan.last_applied_level = parsed_level;
+fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> Result<String, String> {
+    let (normalized_mode, parsed_level) = crate::core::fan::parse_fan_mode(&mode)?;
+    let mut smart_fan = state.smart_fan.lock().map_err(|e| e.to_string())?;
+
+    // Only update controller state after the BIOS confirms the requested fan level.
+    let output = apply_fan_mode(&normalized_mode)?;
+    if smart_fan.config.enabled {
+        smart_fan.config.enabled = false;
+        smart_fan.temp_history.clear();
     }
-    apply_fan_mode(&mode)
+    smart_fan.last_applied_level = parsed_level;
+    smart_fan.manual_target_level = parsed_level;
+    smart_fan.last_applied_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    smart_fan.has_applied = true;
+
+    Ok(output)
 }
 
 #[tauri::command]
 fn set_smart_fan_config(state: tauri::State<'_, AppState>, config: SmartFanConfig) -> Result<(), String> {
     let mut smart_fan = state.smart_fan.lock().map_err(|e| e.to_string())?;
-    if !config.enabled && smart_fan.config.enabled {
-        smart_fan.last_applied_level = 0;
+    if config.enabled != smart_fan.config.enabled {
         smart_fan.temp_history.clear();
+        smart_fan.has_applied = false;
+        if !config.enabled {
+            smart_fan.last_applied_level = 0;
+            smart_fan.manual_target_level = 0;
+        }
     }
     smart_fan.config = config;
     Ok(())
@@ -245,24 +249,35 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
                         decision_temp = d_temp;
                         is_instant = was_instant;
                     } else {
-                        let manual_level = smart_fan.last_applied_level;
+                        let manual_level = smart_fan.manual_target_level;
                         if manual_level > 0 {
                             let mut target_level = manual_level;
-                            let mut override_applied = false;
-                            
                             if temp_val >= 95.0 || skin_val >= 56.0 {
                                 target_level = target_level.max(39);
-                                override_applied = true;
                             } else if temp_val >= 90.0 || skin_val >= 52.0 {
                                 target_level = target_level.max(30);
-                                override_applied = true;
                             }
-                            
-                            if override_applied && target_level != manual_level {
+
+                            // Apply both emergency increases and the return to the user's
+                            // requested level, but never claim a level that was not confirmed.
+                            if target_level != smart_fan.last_applied_level {
                                 let padded = format!("{:02}", target_level);
-                                apply_fan_mode(&format!("{}:{}", padded, padded));
+                                match apply_fan_mode(&format!("{}:{}", padded, padded)) {
+                                    Ok(_) => {
+                                        smart_fan.last_applied_level = target_level;
+                                        smart_fan.last_applied_time = std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .unwrap_or_default()
+                                            .as_secs();
+                                        smart_fan.has_applied = true;
+                                    }
+                                    Err(error) => crate::core::logger::add_log(&format!(
+                                        "Manual Fan Safety Override - Failed to apply level {}: {}",
+                                        target_level, error
+                                    )),
+                                }
                             }
-                            active_level = target_level;
+                            active_level = smart_fan.last_applied_level;
                         } else {
                             active_level = 0;
                         }
@@ -532,11 +547,15 @@ pub fn run() {
                 if !config.smart_fan_config.enabled {
                     if config.fan_enabled {
                         let padded = format!("{:02}", config.fan_level);
-                        let res_fan = apply_fan_mode(&format!("{}:{}", padded, padded));
-                        println!("[Boot Config] Manual Fan Level applied: {}", res_fan.trim());
+                        match apply_fan_mode(&format!("{}:{}", padded, padded)) {
+                            Ok(output) => println!("[Boot Config] Manual Fan Level applied: {}", output.trim()),
+                            Err(error) => eprintln!("[Boot Config] Failed to apply manual fan level: {}", error),
+                        }
                     } else {
-                        apply_fan_mode("0:0");
-                        println!("[Boot Config] Fan set to Auto/HP Control");
+                        match apply_fan_mode("0:0") {
+                            Ok(_) => println!("[Boot Config] Fan set to Auto/HP Control"),
+                            Err(error) => eprintln!("[Boot Config] Failed to restore HP fan control: {}", error),
+                        }
                     }
                 }
             }
