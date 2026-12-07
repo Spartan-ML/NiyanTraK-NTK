@@ -53,7 +53,7 @@ export class FanCurveService {
   }
 
   async saveConfig(config: SmartFanConfig): Promise<void> {
-    this.config = {
+    const nextConfig: SmartFanConfig = {
       ...config,
       points: [...config.points.map(p => ({ ...p }))]
     };
@@ -61,9 +61,11 @@ export class FanCurveService {
       const currentConfig = await invoke<any>('get_app_config');
       const mergedConfig = {
         ...currentConfig,
-        smartFanConfig: this.config
+        smartFanConfig: nextConfig
       };
       await invoke('save_app_config', { config: mergedConfig });
+      // Keep the in-memory copy aligned with persisted backend state.
+      this.config = nextConfig;
     } catch (e) {
       console.error('[FanCurveService] Failed to save/sync config:', e);
       throw e;
@@ -71,8 +73,7 @@ export class FanCurveService {
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
-    this.config.enabled = enabled;
-    await this.saveConfig(this.config);
+    await this.saveConfig({ ...this.config, enabled });
   }
 
   async syncWithBackend(): Promise<void> {

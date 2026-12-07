@@ -112,9 +112,9 @@ export class RyzenService {
     }
   }
 
-  async startCpuStress(): Promise<boolean> {
+  async startCpuStress(durationSecs: number, intensity: string): Promise<boolean> {
     try {
-      return await invoke<boolean>('start_cpu_stress');
+      return await invoke<boolean>('start_cpu_stress', { durationSecs, intensity });
     } catch (err) {
       console.error('[RyzenService] Failed to start CPU Stress Test:', err);
       return false;
