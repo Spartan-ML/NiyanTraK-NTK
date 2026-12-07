@@ -13,8 +13,10 @@ try {
     if ($actual -ne $expectedSha256) { throw "PawnIO.Modules archive SHA-256 mismatch." }
     $extract = Join-Path $temp "extracted"
     Expand-Archive -Path $archive -DestinationPath $extract -Force
-    $module = Get-ChildItem -Path $extract -Filter "RyzenSMU.bin" -File -Recurse | Select-Object -First 1
-    if (-not $module) { throw "Pinned PawnIO release does not contain RyzenSMU.bin." }
+    $module = Get-ChildItem -Path $extract -File -Recurse |
+        Where-Object { $_.BaseName -eq "RyzenSMU" -and $_.Extension -in @(".bin", ".amx") } |
+        Select-Object -First 1
+    if (-not $module) { throw "Pinned PawnIO release does not contain the RyzenSMU module binary." }
     New-Item -ItemType Directory -Path $destination -Force | Out-Null
     Copy-Item $module.FullName (Join-Path $destination "RyzenSMU.bin") -Force
     Write-Host "Verified and staged PawnIO RyzenSMU module $version."

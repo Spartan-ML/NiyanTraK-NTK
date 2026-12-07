@@ -380,6 +380,35 @@ mod pawnio {
         Ok(())
         })
     }
+    #[cfg(test)]
+    mod pawnio_mapping_tests {
+        use super::*;
+
+        #[test]
+        fn hawk_point_uses_expected_mp1_mailbox() {
+            let mailbox = mp1_mailbox(30).unwrap();
+            assert_eq!(mailbox.message, 0x03B10528);
+            assert_eq!(mailbox.response, 0x03B10578);
+            assert_eq!(mailbox.arguments, 0x03B10998);
+        }
+
+        #[test]
+        fn hawk_point_pm_table_uses_known_temperature_offsets() {
+            assert_eq!(tctl_offsets(0x00450004), Some((0x40, 0x44)));
+            assert_eq!(tctl_offsets(0x00450005), Some((0x40, 0x44)));
+        }
+
+        #[test]
+        fn unknown_pm_table_versions_are_rejected() {
+            assert_eq!(tctl_offsets(0xDEADBEEF), None);
+        }
+
+        #[test]
+        fn zero_current_power_is_a_valid_sensor_reading() {
+            assert_eq!(float_at(&[0.0], 0), Some(0.0));
+        }
+    }
+
 }
 
 #[cfg(windows)]

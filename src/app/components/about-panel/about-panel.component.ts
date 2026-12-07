@@ -121,7 +121,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
             Safety Disclaimer
           </h3>
           <p class="warning-text">
-            Manual fan control can override default BIOS fan behavior. CPU power tuning and temperature-based automation are currently disabled. Use fan controls responsibly. The developer assumes no 
+            Manual fan control can override default BIOS fan behavior. CPU power tuning and temperature-based automation require the signed PawnIO driver and supported live telemetry; dependent features remain disabled otherwise. Use fan controls responsibly. The developer assumes no 
             liability for hardware damage or data loss.
           </p>
         </section>
