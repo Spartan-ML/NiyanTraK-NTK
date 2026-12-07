@@ -456,18 +456,6 @@ mod custom_preset_validation_tests {
 }
 
 #[tauri::command]
-async fn load_custom_presets(app: tauri::AppHandle) -> Result<String, String> {
-    let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let presets_path = app_dir.join("custom_presets.json");
-    if !presets_path.exists() {
-        return Ok("[]".to_string());
-    }
-    let content = std::fs::read_to_string(&presets_path)
-        .map_err(|e| format!("Failed to read preset config: {}", e))?;
-    Ok(content)
-}
-
-#[tauri::command]
 fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
     let mut res = query_cpu_status();
     if res.success {
