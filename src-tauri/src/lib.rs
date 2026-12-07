@@ -134,11 +134,10 @@ fn set_export_on_shutdown(state: tauri::State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
-fn run_profile(profile: String) -> String {
-    match get_profile(&profile) {
-        Some(p) => apply_profile(p),
-        None => "Unknown profile".to_string(),
-    }
+fn run_profile(profile: String) -> Result<String, String> {
+    let selected = get_profile(&profile)
+        .ok_or_else(|| format!("Unknown profile: {}", profile))?;
+    apply_profile(selected)
 }
 
 #[tauri::command]
@@ -520,41 +519,67 @@ pub fn run() {
                 smart_fan.config = config.smart_fan_config.clone();
             }
 
-            // 2. Reapply hardware settings (TDP / Temp limits / Fan speed)
-            println!("[Boot Config] Reapplying stored profile settings...");
-            if config.active_profile_name == "battery" ||
-               config.active_profile_name == "laptop" ||
-               config.active_profile_name == "table" ||
-               config.active_profile_name == "performance" ||
-               config.active_profile_name == "extreme" {
-                // Apply standard profile limit
-                match get_profile(&config.active_profile_name) {
-                    Some(p) => {
-                        let res = apply_profile(p);
-                        println!("[Boot Config] Profile '{}' applied: {}", config.active_profile_name, res.trim());
-                    }
-                    None => {
-                        let res = set_custom_limits(config.custom_tdp, config.custom_temp_limit);
-                        println!("[Boot Config] Fallback limits applied: Success = {}", res.success);
-                    }
-                }
+            // 2. Restore CPU limits from the active profile or saved custom values.
+            println!("[Boot Config] Reapplying stored hardware settings...");
+            let cpu_result = if let Some(profile) = get_profile(&config.active_profile_name) {
+                apply_profile(profile)
             } else {
-                // For custom presets or manual custom adjustments, apply the saved raw values
-                let res = set_custom_limits(config.custom_tdp, config.custom_temp_limit);
-                println!("[Boot Config] Custom/Preset limits applied: Success = {}", res.success);
-                
-                // If smart fan is enabled, it will run automatically. Otherwise apply manual fan level if enabled.
-                if !config.smart_fan_config.enabled {
-                    if config.fan_enabled {
-                        let padded = format!("{:02}", config.fan_level);
-                        match apply_fan_mode(&format!("{}:{}", padded, padded)) {
-                            Ok(output) => println!("[Boot Config] Manual Fan Level applied: {}", output.trim()),
-                            Err(error) => eprintln!("[Boot Config] Failed to apply manual fan level: {}", error),
+                let response = set_custom_limits(config.custom_tdp, config.custom_temp_limit);
+                if response.success {
+                    Ok(format!(
+                        "Custom limits restored: {}W, {}°C",
+                        config.custom_tdp, config.custom_temp_limit
+                    ))
+                } else {
+                    Err(response.message)
+                }
+            };
+
+            match cpu_result {
+                Ok(message) => println!("[Boot Config] {}", message),
+                Err(error) => {
+                    crate::core::logger::add_log(&format!("[Boot Config] {}", error));
+                    eprintln!("[Boot Config] {}", error);
+                }
+            }
+
+            // Restore the saved fan behavior independently of the CPU profile.
+            // Smart Fan owns the hardware when enabled; otherwise restore the
+            // saved manual level or return control to the HP firmware.
+            if !config.smart_fan_config.enabled {
+                if config.fan_enabled {
+                    let padded = format!("{:02}", config.fan_level);
+                    match apply_fan_mode(&format!("{}:{}", padded, padded)) {
+                        Ok(output) => {
+                            println!("[Boot Config] Manual Fan Level applied: {}", output.trim());
+                            if let Ok(mut smart_fan) = state.smart_fan.lock() {
+                                smart_fan.last_applied_level = config.fan_level;
+                                smart_fan.manual_target_level = config.fan_level;
+                                smart_fan.last_applied_time = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                smart_fan.has_applied = true;
+                            }
                         }
-                    } else {
-                        match apply_fan_mode("0:0") {
-                            Ok(_) => println!("[Boot Config] Fan set to Auto/HP Control"),
-                            Err(error) => eprintln!("[Boot Config] Failed to restore HP fan control: {}", error),
+                        Err(error) => {
+                            crate::core::logger::add_log(&format!("[Boot Config] {}", error));
+                            eprintln!("[Boot Config] Failed to apply manual fan level: {}", error);
+                        }
+                    }
+                } else {
+                    match apply_fan_mode("0:0") {
+                        Ok(_) => {
+                            println!("[Boot Config] Fan set to Auto/HP Control");
+                            if let Ok(mut smart_fan) = state.smart_fan.lock() {
+                                smart_fan.last_applied_level = 0;
+                                smart_fan.manual_target_level = 0;
+                                smart_fan.has_applied = false;
+                            }
+                        }
+                        Err(error) => {
+                            crate::core::logger::add_log(&format!("[Boot Config] {}", error));
+                            eprintln!("[Boot Config] Failed to restore HP fan control: {}", error);
                         }
                     }
                 }
