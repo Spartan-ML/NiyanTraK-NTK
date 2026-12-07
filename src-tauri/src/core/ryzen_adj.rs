@@ -310,14 +310,22 @@ mod pawnio {
         let timers = timer_offsets(version)
             .map(|(a, b)| (float_at(&values, a).unwrap_or(0.0), float_at(&values, b).unwrap_or(0.0)))
             .unwrap_or((0.0, 0.0));
-        let skin_supported = matches!(version,
+        let apu_skin_supported = matches!(version,
             0x00370000..=0x00370005 | 0x003F0000 | 0x00400001..=0x00400005 |
             0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 |
             0x005D0008..=0x005D000B | 0x0064020C);
-        let (apu_limit, apu_value, dgpu_limit, dgpu_value) = if skin_supported {
-            (float_at(&values, 0x58).unwrap_or(0.0), float_at(&values, 0x5C).unwrap_or(0.0),
-             float_at(&values, 0x60).unwrap_or(0.0), float_at(&values, 0x64).unwrap_or(0.0))
-        } else { (0.0, 0.0, 0.0, 0.0) };
+        let (apu_limit, apu_value) = if apu_skin_supported {
+            (float_at(&values, 0x58).unwrap_or(0.0), float_at(&values, 0x5C).unwrap_or(0.0))
+        } else { (0.0, 0.0) };
+        let dgpu_offsets = match version {
+            0x005D0008 | 0x005D0009 | 0x005D000B => Some((0x68, 0x6C)),
+            0x00370000..=0x00370005 | 0x00400001..=0x00400005 |
+            0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 | 0x0064020C => Some((0x60, 0x64)),
+            _ => None,
+        };
+        let (dgpu_limit, dgpu_value) = dgpu_offsets
+            .map(|(limit, value)| (float_at(&values, limit).unwrap_or(0.0), float_at(&values, value).unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
 
         Ok(json!({
             "stapm_limit": read_positive(0x00, "STAPM limit")?,
