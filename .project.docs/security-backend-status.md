@@ -2,20 +2,26 @@
 
 ## Removed legacy backend
 
-The bundled RyzenAdj Windows distribution used WinRing0 and InpOut-related components. WinRing0 is affected by CVE-2020-14979 and is detected by Microsoft Defender as a vulnerable driver. NiyanTraK no longer bundles or launches that distribution.
+The previous bundled RyzenAdj Windows distribution relied on WinRing0 and InpOut-related components. WinRing0 is affected by CVE-2020-14979 and is detected by Microsoft Defender as a vulnerable driver. NiyanTraK no longer bundles or launches those components.
 
-Do not restore the legacy driver, create antivirus exclusions, disable Memory Integrity, or ask users to weaken Windows security controls.
+Do not restore WinRing0, create antivirus exclusions, disable Memory Integrity, or ask users to weaken Windows security controls.
 
-## Temporarily unavailable functionality
+## PawnIO replacement
 
-- CPU power-limit changes and CPU temperature telemetry
-- Smart Auto fan curves and temperature-based fan safety automation
-- CPU stress testing, which requires continuous temperature monitoring and thermal shutdown
+CPU access now uses the official signed PawnIO driver and the signed RyzenSMU.bin module from PawnIO.Modules release 0.2.12. The module is staged during Windows CI from the pinned upstream release archive; the archive SHA-256 is verified before extraction.
 
-Manual HP fan control through the separate OmenHwCtl PowerShell interface remains available.
+NiyanTraK does not install the PawnIO kernel driver automatically. Users must install the official signed edition from https://pawnio.eu and consent to its driver installation separately. The unsigned unrestricted edition is not supported.
 
-## Requirements before re-enabling CPU features
+The Rust backend communicates through PawnIO's module IOCTL interface, serializes access using the shared Global Access_PCI mutex, reads the AMD PM table, and uses CPU-family-specific MP1/PSMU mailbox addresses for supported RyzenAdj power-limit commands. The PawnIO module remains loaded for the application lifetime rather than reloading on every telemetry poll.
 
-A replacement must use a maintained, signed and reviewed hardware-access mechanism, must not ship a vulnerable generic kernel driver, and must provide reliable sensor readback and fail-safe behavior. Installing any system driver must be explicit and separately consented to by the user. The feature must remain unavailable if the driver or sensor is missing, blocked, or reports invalid values.
+## Runtime safety
 
-A future PawnIO integration is a possible direction, not an implemented or validated replacement.
+- CPU power tuning is exposed only for recognized CPU code names and reports success only after PM-table readback confirms STAPM, fast PPT, slow PPT, and Tctl limits.
+- CPU telemetry is rejected when the PM-table version is unknown or required sensor values are invalid.
+- Smart Auto is enabled only when live CPU temperature telemetry is available. If telemetry is lost while Smart Auto is running, Smart Auto stops and the fan controller requests maximum fan speed as a fail-safe.
+- Stress testing requires valid CPU temperature telemetry, stops at its thermal thresholds, and stops immediately if telemetry is lost.
+- Manual HP fan control remains independent through OmenHwCtl.
+
+## Validation still required
+
+CI can validate compilation, unit tests, resource staging, and installer packaging. It cannot validate the PawnIO driver on a real HP laptop or prove every firmware's mailbox behavior. Do not treat this replacement as production-validated until the packaged application is tested on supported Ryzen hardware with PawnIO installed and telemetry and applied limits independently checked.

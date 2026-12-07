@@ -17,7 +17,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
         <p class="about-subtitle">Premium Hardware Control Suite for HP Laptops</p>
         <p class="hero-desc">
           An advanced system utility built specifically for HP Victus, Pavilion, and Omen series laptops. 
-          Manual HP fan control is currently available. CPU power tuning and temperature-based automation are disabled until a safer hardware-access backend is available.
+          Manual HP fan control and AMD CPU tuning use separate backends. CPU features require the official signed PawnIO driver and supported telemetry.
         </p>
       </div>
 
@@ -78,7 +78,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
             <div class="credit-item" (click)="openLink('https://github.com/FlyGoat/RyzenAdj')">
               <div class="credit-info">
                 <span class="credit-project">RyzenAdj</span>
-                <span class="credit-desc">Previously used for AMD power-limit control; the vulnerable legacy Windows backend has been removed.</span>
+                <span class="credit-desc">Reference for AMD power-limit commands; its vulnerable WinRing0 Windows backend is not used.</span>
               </div>
               <div class="credit-link-btn">
                 <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14">

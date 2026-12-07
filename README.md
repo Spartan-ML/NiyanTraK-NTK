@@ -1,16 +1,16 @@
 # NiyanTraK (NTK) (Only Ryzen CPU support for now)
 
 > [!WARNING]
-> **SAFETY & LIABILITY DISCLAIMER:** Manual HP Embedded Controller fan control is currently available. CPU power tuning and temperature-driven automation are disabled pending a safer hardware backend. Use fan controls responsibly; the developer is not responsible for hardware damage or data loss.
+> **SAFETY & LIABILITY DISCLAIMER:** NiyanTraK uses the signed PawnIO RyzenSMU module for AMD CPU access. Install the official signed PawnIO driver separately; unsupported CPUs or unavailable telemetry keep dependent features disabled. Use hardware controls responsibly; the developer is not responsible for hardware damage or data loss.
 
-NiyanTraK is an open-source Windows hardware utility for HP Victus, Omen, and Pavilion Gaming laptops. Manual HP fan control is currently available; CPU power tuning is temporarily disabled pending a safer hardware backend.
+NiyanTraK is an open-source Windows hardware utility for HP Victus, Omen, and Pavilion Gaming laptops. Manual HP fan control, AMD CPU telemetry, and supported Ryzen power tuning use separate hardware backends.
 
 > [!NOTE]
-> **SECURITY NOTICE:** The legacy RyzenAdj/WinRing0 backend has been removed because it relied on a vulnerable kernel driver (CVE-2020-14979). CPU power tuning, CPU temperature telemetry, Smart Auto fan curves, and temperature-dependent stress testing are temporarily disabled until a reviewed, safer hardware-access backend is available. Manual HP fan control remains available. Do not restore or whitelist the old driver.
+> **SECURITY NOTICE:** The legacy WinRing0/InpOut driver has been removed. AMD CPU access now uses the signed PawnIO RyzenSMU module; install the official signed PawnIO driver separately from https://pawnio.eu. NiyanTraK does not install a kernel driver automatically. CPU features remain unavailable when PawnIO, a supported CPU family, or valid telemetry is missing. Do not restore or whitelist WinRing0.
 
 
 > [!IMPORTANT]
-> **ADMINISTRATOR ELEVATION REQUIRED:** NiyanTraK requires Administrator permissions for HP Embedded Controller fan-control operations through `OmenHwCtl.ps1`. CPU power tuning is currently disabled.
+> **ADMINISTRATOR ELEVATION REQUIRED:** NiyanTraK requires Administrator permissions for HP Embedded Controller fan-control operations through `OmenHwCtl.ps1`. CPU power tuning requires the official signed PawnIO driver.
 
 ---
 
@@ -56,8 +56,8 @@ Application diagnostic logs and exported reports are saved in your user profile'
 ## Key Features
 
 - **Manual Fan Control**: Set HP fan levels through the supported OmenHwCtl Embedded Controller interface.
-- **CPU Power Tuning & Telemetry**: Temporarily disabled while the vulnerable WinRing0 dependency is removed and a safer backend is evaluated.
-- **Smart Auto Fan Curves & Stress Testing**: Temporarily disabled because both depend on trustworthy CPU temperature telemetry and automatic thermal safeguards.
+- **CPU Power Tuning & Telemetry**: Uses the signed PawnIO RyzenSMU module; supported AMD families are detected at runtime and writes are checked against live PM-table readback.
+- **Smart Auto Fan Curves & Stress Testing**: Enabled only when PawnIO provides valid live CPU temperature telemetry; stress tests stop automatically if telemetry is lost or thermal limits are reached.
 - **Persistent PowerShell Daemon**: Low-latency Embedded Controller writes bypass startup overheads (<20ms delay).
 - **First-Boot Verification**: Automatic Windows Registry queries check BIOS compatibility.
 
@@ -110,7 +110,8 @@ This project is licensed under the [GPL-3.0 License](LICENSE) - see the LICENSE 
 
 NiyanTraK relies on and is inspired by the following open-source hardware projects:
 
-- **[RyzenAdj](https://github.com/FlyGoat/RyzenAdj)** (historical dependency): Previously used for AMD APU power-limit control. The integration has been removed because its bundled Windows backend relied on the vulnerable WinRing0 driver.
+- **[PawnIO](https://pawnio.eu/)** and **[PawnIO.Modules](https://github.com/namazso/PawnIO.Modules)**: Signed Windows hardware-access driver and official RyzenSMU module used for AMD SMU communication.
+- **[RyzenAdj](https://github.com/FlyGoat/RyzenAdj)**: Reference for AMD power-limit commands and PM-table telemetry offsets; its WinRing0-based Windows access layer is not used.
 - **[OmenHwCtl](https://github.com/GeographicCone/OmenHwCtl)** (`https://github.com/GeographicCone/OmenHwCtl`): Developed by GeographicCone and contributors. It provides the underlying HP BIOS WMI Embedded Controller commands (`OmenHwCtl.ps1`) for fan control operations.
 - **[fanControl](https://github.com/Giacomix02/fanControl)** (`https://github.com/Giacomix02/fanControl`): Developed by Giacomix02. This project served as the initial reference and introduced us to utilizing OmenHwCtl Embedded Controller command mappings.
 
