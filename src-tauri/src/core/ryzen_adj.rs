@@ -237,21 +237,46 @@ fn run_ryzenadj(args: &[&str]) -> RyzenAdjResponse {
             }
             println!("[RyzenAdj] Exit Status Code: {}", status_code);
 
-            // STATUS_ACCESS_VIOLATION: ryzenadj crashes on exit after successfully writing values (known Hawk Point behavior)
-            if status_code == -1073741819 || status_code as u32 == 0xC0000005 {
-                println!("[RyzenAdj] Known post-write crash (STATUS_ACCESS_VIOLATION) — values applied successfully.");
-                return RyzenAdjResponse {
-                    success: true,
-                    message: "Ryzen CPU Limits applied successfully.".to_string(),
-                    data: Some(json!({ "stdout": stdout, "note": "Process crashed on exit (STATUS_ACCESS_VIOLATION) but values were written successfully." })),
-                };
-            }
-
-            if o.status.success() {
-                RyzenAdjResponse {
-                    success: true,
-                    message: "Ryzen CPU Limits applied successfully.".to_string(),
-                    data: Some(json!({ "stdout": stdout })),
+            // RyzenAdj can exit with STATUS_ACCESS_VIOLATION on some systems.
+            // Neither that status nor a zero exit code proves that the requested
+            // limits reached the hardware: always query and compare the live values.
+            let post_write_crash = status_code == -1073741819 || status_code as u32 == 0xC0000005;
+            if o.status.success() || post_write_crash {
+                let verification = get_cpu_status_unlocked();
+                match verify_requested_limits(args, &verification) {
+                    Ok(readback) => {
+                        let message = if post_write_crash {
+                            "Ryzen CPU limits applied and independently verified after RyzenAdj exited with STATUS_ACCESS_VIOLATION."
+                        } else {
+                            "Ryzen CPU limits applied and independently verified."
+                        };
+                        RyzenAdjResponse {
+                            success: true,
+                            message: message.to_string(),
+                            data: Some(json!({
+                                "stdout": stdout,
+                                "verification": readback,
+                                "post_write_crash": post_write_crash
+                            })),
+                        }
+                    }
+                    Err(error) => {
+                        let message = format!(
+                            "RyzenAdj did not provide verified CPU limits: {}",
+                            error
+                        );
+                        crate::core::logger::add_log(&message);
+                        RyzenAdjResponse {
+                            success: false,
+                            message,
+                            data: Some(json!({
+                                "stdout": stdout,
+                                "stderr": stderr,
+                                "exit_code": status_code,
+                                "verification": verification.data
+                            })),
+                        }
+                    }
                 }
             } else {
                 let has_perm_error = stderr.contains("os_access") 
@@ -363,7 +388,65 @@ pub fn get_dgpu_brand() -> &'static str {
             let names = String::from_utf8_lossy(&output.stdout).to_uppercase();
             if names.contains("NVIDIA") || names.contains("GEFORCE") || names.contains("RTX") || names.contains("GTX") {
                 "NVIDIA".to_string()
-            } else if names.contains("RADEON") || names.contains("AMD") {
+            } else if names.contains("RADEON") || namespub fn get_cpu_status() -> RyzenAdjResponse {
+    let _lock = ryzenadj_mutex().lock().unwrap();
+    get_cpu_status_unlocked()
+}
+
+fn verify_requested_limits(args: &[&str], status: &RyzenAdjResponse) -> Result<serde_json::Value, String> {
+    let mut expected_power_w = None;
+    let mut expected_temp_c = None;
+
+    for arg in args {
+        if let Some(value) = arg.strip_prefix("--stapm-limit=") {
+            expected_power_w = value.parse::<f64>().ok().map(|mw| mw / 1000.0);
+        } else if let Some(value) = arg.strip_prefix("--tctl-temp=") {
+            expected_temp_c = value.parse::<f64>().ok();
+        }
+    }
+
+    let expected_power_w = expected_power_w
+        .ok_or_else(|| "Requested STAPM power limit could not be determined.".to_string())?;
+    let expected_temp_c = expected_temp_c
+        .ok_or_else(|| "Requested CPU temperature limit could not be determined.".to_string())?;
+
+    if !status.success {
+        return Err(format!("Live CPU readback failed: {}", status.message));
+    }
+
+    let data = status.data.as_ref()
+        .ok_or_else(|| "Live CPU readback returned no values.".to_string())?;
+
+    let read_number = |key: &str| -> Result<f64, String> {
+        data.get(key)
+            .and_then(serde_json::Value::as_f64)
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .ok_or_else(|| format!("Live readback is missing a valid {} value.", key))
+    };
+
+    let checks = [
+        ("stapm_limit", expected_power_w, 1.0),
+        ("fast_limit", expected_power_w, 1.0),
+        ("slow_limit", expected_power_w, 1.0),
+        ("tctl_limit", expected_temp_c, 1.0),
+    ];
+
+    let mut observed = serde_json::Map::new();
+    for (key, expected, tolerance) in checks {
+        let actual = read_number(key)?;
+        observed.insert(key.to_string(), json!(actual));
+        if (actual - expected).abs() > tolerance {
+            return Err(format!(
+                "{} read back as {:.1}, expected {:.1} (tolerance ±{:.1}).",
+                key, actual, expected, tolerance
+            ));
+        }
+    }
+
+    Ok(serde_json::Value::Object(observed))
+}
+
+.contains("AMD") {
                 if names.contains("NVIDIA") {
                     "NVIDIA".to_string()
                 } else {
@@ -405,8 +488,7 @@ pub fn get_cpu_brand_name() -> &'static str {
 }
 
 
-pub fn get_cpu_status() -> RyzenAdjResponse {
-    let _lock = ryzenadj_mutex().lock().unwrap();
+fn get_cpu_status_unlocked() -> RyzenAdjResponse {
     let exe = find_ryzenadj_exe();
     let sys_missing = if let Some(parent) = exe.parent() {
         !parent.join("WinRing0x64.sys").exists()
