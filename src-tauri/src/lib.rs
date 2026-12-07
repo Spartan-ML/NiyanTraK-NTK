@@ -2,7 +2,7 @@ mod core;
 
 use core::profiles::get_profile;
 use core::executor::apply_profile;
-use crate::core::fan::{apply_fan_mode, SmartFanState, SmartFanConfig, process_smart_fan};
+use crate::core::fan::{apply_fan_mode, SmartFanState, SmartFanConfig, process_smart_fan, validate_smart_fan_config};
 use core::ryzen_adj::{RyzenAdjResponse, set_performance_mode, set_balanced_mode, set_silent_mode, set_custom_limits, get_cpu_status as query_cpu_status};
 use core::stress::{start_cpu_stress, stop_cpu_stress, get_stress_status};
 
@@ -87,7 +87,14 @@ fn load_config_internal(app: &tauri::AppHandle) -> AppConfig {
     if let Ok(path) = get_config_path(app) {
         if path.exists() {
             if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok(config) = toml::from_str::<AppConfig>(&content) {
+                if let Ok(mut config) = toml::from_str::<AppConfig>(&content) {
+                    if let Err(error) = validate_smart_fan_config(&config.smart_fan_config) {
+                        crate::core::logger::add_log(&format!(
+                            "Invalid saved fan curve configuration; using safe defaults: {}",
+                            error
+                        ));
+                        config.smart_fan_config = SmartFanConfig::default();
+                    }
                     return config;
                 }
             }
@@ -110,6 +117,7 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 
 #[tauri::command]
 fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+    validate_smart_fan_config(&config.smart_fan_config)?;
     state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
     state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
     if let Ok(mut smart_fan) = state.smart_fan.lock() {
@@ -164,6 +172,7 @@ fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> Result<Strin
 
 #[tauri::command]
 fn set_smart_fan_config(state: tauri::State<'_, AppState>, config: SmartFanConfig) -> Result<(), String> {
+    validate_smart_fan_config(&config)?;
     let mut smart_fan = state.smart_fan.lock().map_err(|e| e.to_string())?;
     if config.enabled != smart_fan.config.enabled {
         smart_fan.temp_history.clear();
