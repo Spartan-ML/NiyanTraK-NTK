@@ -22,6 +22,7 @@ fn unavailable(message: impl Into<String>) -> RyzenAdjResponse {
 
 #[cfg(windows)]
 mod pawnio {
+    use serde_json::json;
     use std::ffi::{c_void, OsStr};
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
