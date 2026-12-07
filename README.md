@@ -85,14 +85,20 @@ To compile NiyanTraK from source, make sure you have the following installed:
    npm install
    ```
 
-3. Run in Development Mode:
+3. Stage the signed RyzenSMU module and its pinned upstream release:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File ./scripts/fetch-pawnio-module.ps1
+   ```
+   Install the official signed PawnIO driver separately from https://pawnio.eu if you want CPU telemetry and tuning.
+
+4. Run in Development Mode:
    To simplify setup and handle the required Administrator elevation automatically, we provide a bootstrap script:
    ```bash
    npm run dev-up
    ```
    *This executes `dev-up.ps1` under the hood, which will prompt a Windows User Account Control (UAC) dialog for elevation and launch the elevated development server.*
 
-4. Build Production Bundle Installer:
+5. Build Production Bundle Installer:
    ```bash
    powershell -ExecutionPolicy Bypass -File ./scripts/fetch-pawnio-module.ps1
    npm run tauri build
