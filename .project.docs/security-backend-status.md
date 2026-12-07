@@ -16,7 +16,7 @@ The Rust backend communicates through PawnIO's module IOCTL interface, serialize
 
 ## Runtime safety
 
-- CPU power tuning is exposed only for recognized CPU code names and reports success only after PM-table readback confirms STAPM, fast PPT, slow PPT, and Tctl limits.
+- CPU power tuning is exposed only for recognized CPU code names and reports success only after PM-table readback confirms the adjustable limits. On Hawk Point, STAPM may be firmware-controlled; Fast PPT, Slow PPT, and Tctl are verified independently, and the fixed STAPM ceiling is reported rather than treated as a failed write.
 - CPU telemetry is rejected when the PM-table version is unknown or required sensor values are invalid.
 - Smart Auto is enabled only when live CPU temperature telemetry is available. If telemetry is lost while Smart Auto is running, Smart Auto stops and the fan controller requests maximum fan speed as a fail-safe.
 - Stress testing requires valid CPU temperature telemetry, stops at its thermal thresholds, and stops immediately if telemetry is lost.
