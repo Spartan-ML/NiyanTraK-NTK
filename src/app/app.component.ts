@@ -848,6 +848,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async setFanMode(mode: 'hp-auto' | 'smart-auto' | 'manual') {
+    if (mode === 'smart-auto' && !this.smartFanSupported) {
+      this.showToast('Smart Auto fan curves are unavailable without safe CPU temperature telemetry.', 'error');
+      return;
+    }
     const previousSmartFanEnabled = this.fanCurveService.config.enabled;
 
     if (mode === 'smart-auto') {

@@ -282,8 +282,7 @@ import { FanCurveService } from '../../fan-curve.service';
       .readout-big { font-size: 18px !important; }
       .readout-sub { font-size: 11px !important; }
       .section-title { font-size: 11px !important; }
-      .segment-btn:disabled { opacity: .35; cursor: not-allowed; }
-    .segment-btn { font-size: 9px !important; padding: 3px 6px !important; }
+      .segment-btn { font-size: 9px !important; padding: 3px 6px !important; }
     }
 
     /* ─── ADVANCED CHECKBOX ─── */
