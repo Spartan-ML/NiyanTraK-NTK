@@ -388,7 +388,49 @@ pub fn get_dgpu_brand() -> &'static str {
             let names = String::from_utf8_lossy(&output.stdout).to_uppercase();
             if names.contains("NVIDIA") || names.contains("GEFORCE") || names.contains("RTX") || names.contains("GTX") {
                 "NVIDIA".to_string()
-            } else if names.contains("RADEON") || namespub fn get_cpu_status() -> RyzenAdjResponse {
+            } else if names.contains("RADEON") || names.contains("AMD") {
+                if names.contains("NVIDIA") {
+                    "NVIDIA".to_string()
+                } else {
+                    "AMD".to_string()
+                }
+            } else {
+                "UNKNOWN".to_string()
+            }
+        } else {
+            "UNKNOWN".to_string()
+        }
+    })
+}
+
+pub fn get_cpu_brand_name() -> &'static str {
+    static CPU_NAME: OnceLock<String> = OnceLock::new();
+    CPU_NAME.get_or_init(|| {
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-Command", "Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name"]);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        
+        if let Ok(output) = cmd.output() {
+            let raw_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            let clean = raw_name
+                .split(" w/")
+                .next()
+                .unwrap_or(&raw_name)
+                .split(" with")
+                .next()
+                .unwrap_or(&raw_name)
+                .trim()
+                .to_string();
+            clean
+        } else {
+            "AMD Ryzen CPU".to_string()
+        }
+    })
+}
+
+
+pub fn get_cpu_status() -> RyzenAdjResponse {
     let _lock = ryzenadj_mutex().lock().unwrap();
     get_cpu_status_unlocked()
 }
@@ -459,49 +501,6 @@ fn verify_requested_limits(args: &[&str], status: &RyzenAdjResponse) -> Result<s
 
     Ok(serde_json::Value::Object(observed))
 }
-
-.contains("AMD") {
-                if names.contains("NVIDIA") {
-                    "NVIDIA".to_string()
-                } else {
-                    "AMD".to_string()
-                }
-            } else {
-                "UNKNOWN".to_string()
-            }
-        } else {
-            "UNKNOWN".to_string()
-        }
-    })
-}
-
-pub fn get_cpu_brand_name() -> &'static str {
-    static CPU_NAME: OnceLock<String> = OnceLock::new();
-    CPU_NAME.get_or_init(|| {
-        let mut cmd = Command::new("powershell");
-        cmd.args(["-Command", "Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-        
-        if let Ok(output) = cmd.output() {
-            let raw_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let clean = raw_name
-                .split(" w/")
-                .next()
-                .unwrap_or(&raw_name)
-                .split(" with")
-                .next()
-                .unwrap_or(&raw_name)
-                .trim()
-                .to_string();
-            clean
-        } else {
-            "AMD Ryzen CPU".to_string()
-        }
-    })
-}
-
-
 fn get_cpu_status_unlocked() -> RyzenAdjResponse {
     let exe = find_ryzenadj_exe();
     let sys_missing = if let Some(parent) = exe.parent() {
