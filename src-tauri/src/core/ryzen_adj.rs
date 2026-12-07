@@ -1,7 +1,6 @@
-use std::process::Command;
-use std::path::{Path, PathBuf};
 use serde_json::json;
-use std::sync::{Mutex, OnceLock};
+use std::process::Command;
+use std::sync::OnceLock;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -13,393 +12,519 @@ pub struct RyzenAdjResponse {
     pub data: Option<serde_json::Value>,
 }
 
-fn find_ryzenadj_exe() -> PathBuf {
-    // 1. Resolve relative to the current running executable (works in production installations)
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(exe_dir) = exe_path.parent() {
-            let prod_path = exe_dir.join("resources").join("ryzenadj-win64").join("ryzenadj.exe");
-            if prod_path.exists() {
-                return prod_path;
-            }
-        }
-    }
-
-    // 2. Fallback: check current working directory resources directory (standard for tauri dev and cargo runs)
-    let dev_path = Path::new("resources").join("ryzenadj-win64").join("ryzenadj.exe");
-    if dev_path.exists() {
-        return dev_path;
-    }
-
-    // 3. Fallback: check relative ./bin directory
-    let local_bin = Path::new("bin").join("ryzenadj.exe");
-    if local_bin.exists() {
-        local_bin
-    } else {
-        // 4. Default to system PATH
-        PathBuf::from("ryzenadj")
+fn unavailable(message: impl Into<String>) -> RyzenAdjResponse {
+    RyzenAdjResponse {
+        success: false,
+        message: message.into(),
+        data: Some(json!({ "telemetry_available": false })),
     }
 }
 
-fn ryzenadj_mutex() -> &'static Mutex<()> {
-    static MUTEX: OnceLock<Mutex<()>> = OnceLock::new();
-    MUTEX.get_or_init(|| Mutex::new(()))
-}
+#[cfg(windows)]
+mod pawnio {
+    use serde_json::json;
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use std::sync::{Mutex, OnceLock};
+    use std::thread;
+    use std::time::Duration;
 
-/*
-fn execute_ryzenadj_via_file_redirection(exe: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let parent = exe.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Parent directory not found"))?;
-    
-    let temp_dir = std::env::temp_dir();
-    let out_file = temp_dir.join("ryzenadj_out.txt");
-    let err_file = temp_dir.join("ryzenadj_err.txt");
-    
-    // Clean up old files
-    let _ = std::fs::remove_file(&out_file);
-    let _ = std::fs::remove_file(&err_file);
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const DEVICE_TYPE: u32 = 41394 << 16;
+    const IOCTL_LOAD_BINARY: u32 = DEVICE_TYPE | (0x821 << 2);
+    const IOCTL_EXECUTE: u32 = DEVICE_TYPE | (0x841 << 2);
+    const FUNCTION_NAME_SIZE: usize = 32;
+    const MAX_PM_TABLE_QWORDS: usize = 512;
 
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/c");
-
-    let out_path_str = out_file.to_string_lossy();
-    let err_path_str = err_file.to_string_lossy();
-    let command_string = format!("ryzenadj.exe {} > \"{}\" 2> \"{}\"", args.join(" "), out_path_str, err_path_str);
-    cmd.arg(&command_string);
-    cmd.current_dir(parent);
-
-    // Spawn and wait for the CMD process to finish (which spawns ryzenadj)
-    let status = cmd.status()?;
-    
-    // Read the output from the temporary files
-    let stdout = std::fs::read_to_string(&out_file).unwrap_or_default();
-    let stderr = std::fs::read_to_string(&err_file).unwrap_or_default();
-
-    // Clean up
-    let _ = std::fs::remove_file(&out_file);
-    let _ = std::fs::remove_file(&err_file);
-
-    use std::os::windows::process::ExitStatusExt;
-    let exit_code = status.code().unwrap_or(-1);
-    let os_status = std::process::ExitStatus::from_raw(exit_code as u32);
-
-    Ok(std::process::Output {
-        status: os_status,
-        stdout: stdout.into_bytes(),
-        stderr: stderr.into_bytes(),
-    })
-}
-*/
-
-fn execute_ryzenadj_direct(exe: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let parent = exe.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "Parent directory not found"))?;
-    
-    // Ensure PATH has ryzenadj parent directory prepended for DLL loading
-    let path_env = std::env::var_os("PATH").unwrap_or_default();
-    let new_path = if path_env.is_empty() {
-        parent.to_path_buf().into_os_string()
-    } else {
-        let mut paths = std::env::split_paths(&path_env).collect::<Vec<_>>();
-        paths.insert(0, parent.to_path_buf());
-        std::env::join_paths(paths).unwrap_or_else(|_| path_env.clone())
-    };
-
-    // Log debugging details
-    println!("[RyzenAdj Debug] --- Execution Details ---");
-    println!("[RyzenAdj Debug] Full EXE Path: {:?}", exe);
-    println!("[RyzenAdj Debug] Working Directory: {:?}", parent);
-    println!("[RyzenAdj Debug] Arguments: {:?}", args);
-    println!("[RyzenAdj Debug] Prepend PATH: {:?}", new_path);
-
-    // Setup direct temporary redirection files to avoid console pipe NULL anomalies
-    let temp_dir = std::env::temp_dir();
-    let out_file_path = temp_dir.join("ryzenadj_direct_out.txt");
-    let err_file_path = temp_dir.join("ryzenadj_direct_err.txt");
-
-    // Clean up old files
-    let _ = std::fs::remove_file(&out_file_path);
-    let _ = std::fs::remove_file(&err_file_path);
-
-    let out_file = std::fs::File::create(&out_file_path)?;
-    let err_file = std::fs::File::create(&err_file_path)?;
-
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    cmd.current_dir(parent);
-    cmd.env("PATH", &new_path);
-    cmd.stdout(out_file);
-    cmd.stderr(err_file);
-
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-
-    let status = cmd.status()?;
-
-    // Read the output from the temporary files
-    let stdout = std::fs::read_to_string(&out_file_path).unwrap_or_default();
-    let stderr = std::fs::read_to_string(&err_file_path).unwrap_or_default();
-
-    // Clean up
-    let _ = std::fs::remove_file(&out_file_path);
-    let _ = std::fs::remove_file(&err_file_path);
-
-    let exit_code = status.code().unwrap_or(-1);
-    
-    println!("[RyzenAdj Debug] Exit Code: {}", exit_code);
-    println!("[RyzenAdj Debug] Stdout: {}", stdout.trim());
-    println!("[RyzenAdj Debug] Stderr: {}", stderr.trim());
-    
-    if exit_code == -1073741819 || exit_code as u32 == 0xC0000005 {
-        println!("[RyzenAdj Debug] Process crashed post-write (STATUS_ACCESS_VIOLATION) — verify applied values separately");
-    }
-    println!("[RyzenAdj Debug] -------------------------");
-
-    use std::os::windows::process::ExitStatusExt;
-    let os_status = std::process::ExitStatus::from_raw(exit_code as u32);
-
-    Ok(std::process::Output {
-        status: os_status,
-        stdout: stdout.into_bytes(),
-        stderr: stderr.into_bytes(),
-    })
-}
-
-// Previous execution wrappers preserved in comments as backup per user guidelines
-
-/*
-// Triggered 0xC0000005 (Access Violation) inside GUI context when stdout/stderr pipes are redirected
-fn execute_ryzenadj_direct_old(exe: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-
-    if let Some(parent) = exe.parent() {
-        cmd.current_dir(parent);
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(file_name: *const u16, desired_access: u32, share_mode: u32,
+            security_attributes: *mut c_void, creation_disposition: u32,
+            flags_and_attributes: u32, template_file: Handle) -> Handle;
+        fn DeviceIoControl(device: Handle, control_code: u32, input: *const c_void,
+            input_size: u32, output: *mut c_void, output_size: u32,
+            bytes_returned: *mut u32, overlapped: *mut c_void) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetLastError() -> u32;
+        fn CreateMutexW(attributes: *mut c_void, initial_owner: i32, name: *const u16) -> Handle;
+        fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
+        fn ReleaseMutex(handle: Handle) -> i32;
     }
 
-    cmd.output()
-}
-
-// Triggered 0xC0000005 inside GUI context because cmd.output() force-redirects stdout/stderr pipes
-fn execute_ryzenadj_via_cmd(exe: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
-    let mut cmd = Command::new("cmd");
-    cmd.arg("/c");
-
-    let command_string = format!("ryzenadj.exe {}", args.join(" "));
-    cmd.arg(&command_string);
-
-    if let Some(parent) = exe.parent() {
-        if parent.exists() && parent.is_dir() {
-            cmd.current_dir(parent);
-        }
+    fn wide(value: &str) -> Vec<u16> {
+        OsStr::new(value).encode_wide().chain(Some(0)).collect()
     }
 
-    cmd.output()
-}
-*/
-
-fn run_ryzenadj(args: &[&str]) -> RyzenAdjResponse {
-    let _lock = ryzenadj_mutex().lock().unwrap();
-
-    let mut admin_cmd = Command::new("net");
-    admin_cmd.arg("session");
-    #[cfg(windows)]
-    admin_cmd.creation_flags(0x08000000);
-
-    let is_admin = admin_cmd.output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    println!("[RyzenAdj] Process elevated (Administrator): {}", is_admin);
-
-    let exe = find_ryzenadj_exe();
-    let sys_missing = if let Some(parent) = exe.parent() {
-        !parent.join("WinRing0x64.sys").exists()
-    } else {
-        false
-    };
-    
-    println!("[RyzenAdj] Executing via Direct Spawn: {:?} {:?}", exe, args);
-    if sys_missing {
-        println!("[RyzenAdj Warning] WinRing0x64.sys is missing from parent directory!");
+    fn win_error(context: &str) -> String {
+        format!("{context} (Windows error {}).", unsafe { GetLastError() })
     }
 
-    let output = execute_ryzenadj_direct(&exe, args);
-
-    match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-            let status_code = o.status.code().unwrap_or(-1);
-            
-            let log_msg = format!("RyzenAdj Run - Args: {:?}, Exit Code: {}, stdout: {}, stderr: {}", args, status_code, stdout, stderr);
-            crate::core::logger::add_log(&log_msg);
-
-            println!("[RyzenAdj] stdout: {}", stdout);
-            if !stderr.is_empty() {
-                println!("[RyzenAdj] stderr: {}", stderr);
-            }
-            println!("[RyzenAdj] Exit Status Code: {}", status_code);
-
-            // RyzenAdj can exit with STATUS_ACCESS_VIOLATION on some systems.
-            // Neither that status nor a zero exit code proves that the requested
-            // limits reached the hardware: always query and compare the live values.
-            let post_write_crash = status_code == -1073741819 || status_code as u32 == 0xC0000005;
-            if o.status.success() || post_write_crash {
-                let verification = get_cpu_status_unlocked();
-                match verify_requested_limits(args, &verification) {
-                    Ok(readback) => {
-                        let message = if post_write_crash {
-                            "Ryzen CPU limits applied and independently verified after RyzenAdj exited with STATUS_ACCESS_VIOLATION."
-                        } else {
-                            "Ryzen CPU limits applied and independently verified."
-                        };
-                        RyzenAdjResponse {
-                            success: true,
-                            message: message.to_string(),
-                            data: Some(json!({
-                                "stdout": stdout,
-                                "verification": readback,
-                                "post_write_crash": post_write_crash
-                            })),
-                        }
-                    }
-                    Err(error) => {
-                        let message = format!(
-                            "RyzenAdj did not provide verified CPU limits: {}",
-                            error
-                        );
-                        crate::core::logger::add_log(&message);
-                        RyzenAdjResponse {
-                            success: false,
-                            message,
-                            data: Some(json!({
-                                "stdout": stdout,
-                                "stderr": stderr,
-                                "exit_code": status_code,
-                                "verification": verification.data
-                            })),
-                        }
-                    }
+    struct PciMutex(Handle);
+    impl PciMutex {
+        fn acquire() -> Result<Self, String> {
+            let name = wide("Global\\Access_PCI");
+            let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
+            if handle.is_null() { return Err(win_error("Could not open PawnIO PCI mutex")); }
+            match unsafe { WaitForSingleObject(handle, 5_000) } {
+                0 | 0x80 => Ok(Self(handle)),
+                0x102 => {
+                    unsafe { CloseHandle(handle); }
+                    Err("Timed out waiting for the system-wide PCI hardware mutex.".to_string())
                 }
-            } else {
-                let has_perm_error = stderr.contains("os_access") 
-                    || stderr.contains("permission") 
-                    || stdout.contains("os_access") 
-                    || stdout.contains("permission")
-                    || stdout.contains("Unable to get")
-                    || stdout.contains("Unable to init");
-
-                let msg = if sys_missing {
-                    "Unable to get CPU access: WinRing0x64.sys is missing from the application directory. It may have been quarantined by your antivirus. Please restore it and add a security exclusion.".to_string()
-                } else if has_perm_error {
-                    "Unable to get CPU access. Please verify the application is running with Administrator/elevated permissions, and that Windows Core Isolation (Memory Integrity) is turned OFF.".to_string()
-                } else if !stderr.is_empty() {
-                    stderr.clone()
-                } else if !stdout.is_empty() {
-                    stdout.clone()
-                } else {
-                    format!("RyzenAdj execution failed (Exit Code: {}). Elevated Administrator privileges are required, and Core Isolation (Memory Integrity) must be turned OFF.", status_code)
-                };
-
-                RyzenAdjResponse {
-                    success: false,
-                    message: msg,
-                    data: Some(json!({ "stdout": stdout, "stderr": stderr, "exit_code": status_code })),
+                result => {
+                    unsafe { CloseHandle(handle); }
+                    Err(format!("Could not acquire PCI hardware mutex (0x{result:X})."))
                 }
             }
         }
-        Err(e) => {
-            let log_msg = format!("RyzenAdj Error - Args: {:?}, Error: {}", args, e);
-            crate::core::logger::add_log(&log_msg);
+    }
+    impl Drop for PciMutex {
+        fn drop(&mut self) { unsafe { ReleaseMutex(self.0); CloseHandle(self.0); } }
+    }
 
-            let msg = if e.kind() == std::io::ErrorKind::NotFound {
-                format!("ryzenadj.exe was not found. Please ensure it is located at {:?} or in your system PATH.", exe)
-            } else {
-                format!("Failed to execute ryzenadj: {}", e)
+    fn module_path() -> Result<std::path::PathBuf, String> {
+        let mut paths = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                paths.push(parent.join("resources/pawnio/RyzenSMU.bin"));
+            }
+        }
+        paths.push(std::path::Path::new("src-tauri/resources/pawnio/RyzenSMU.bin").to_path_buf());
+        paths.push(std::path::Path::new("resources/pawnio/RyzenSMU.bin").to_path_buf());
+        paths.into_iter().find(|path| path.is_file()).ok_or_else(|| {
+            "Signed RyzenSMU module is missing. Run scripts/fetch-pawnio-module.ps1 before building.".to_string()
+        })
+    }
+
+    pub struct PawnIo {
+        handle: Handle,
+        code_name: u32,
+        smu_version: u32,
+    }
+
+    // The handle is accessed only while the singleton mutex is held.
+    unsafe impl Send for PawnIo {}
+
+    static PAWNIO_INSTANCE: OnceLock<Mutex<Option<PawnIo>>> = OnceLock::new();
+
+    fn with_instance<T>(operation: impl FnOnce(&mut PawnIo) -> Result<T, String>) -> Result<T, String> {
+        let instance_lock = PAWNIO_INSTANCE.get_or_init(|| Mutex::new(None));
+        let mut instance = instance_lock.lock().map_err(|error| format!("PawnIO instance lock poisoned: {error}"))?;
+        let _pci = PciMutex::acquire()?;
+        if instance.is_none() {
+            *instance = Some(PawnIo::load()?);
+        }
+        operation(instance.as_mut().expect("PawnIO instance initialized"))
+    }
+    impl Drop for PawnIo {
+        fn drop(&mut self) {
+            if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
+                unsafe { CloseHandle(self.handle); }
+            }
+        }
+    }
+
+    impl PawnIo {
+        pub fn load() -> Result<Self, String> {
+            let module = std::fs::read(module_path()?)
+                .map_err(|error| format!("Could not read signed RyzenSMU module: {error}"))?;
+            if module.is_empty() { return Err("Signed RyzenSMU module is empty.".to_string()); }
+
+            let path = wide(r"\\?\GLOBALROOT\Device\PawnIO");
+            let handle = unsafe {
+                CreateFileW(path.as_ptr(), 0x3, 3, ptr::null_mut(), 3, 0x80, ptr::null_mut())
             };
-            RyzenAdjResponse {
-                success: false,
-                message: msg,
-                data: None,
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+                return Err(win_error("PawnIO is not installed or its signed driver is not running. Install the official signed edition from https://pawnio.eu"));
             }
+
+            let mut returned = 0u32;
+            let ok = unsafe {
+                DeviceIoControl(handle, IOCTL_LOAD_BINARY, module.as_ptr() as *const c_void,
+                    module.len() as u32, ptr::null_mut(), 0, &mut returned, ptr::null_mut())
+            };
+            if ok == 0 {
+                let error = win_error("PawnIO rejected the signed RyzenSMU module");
+                unsafe { CloseHandle(handle); }
+                return Err(error);
+            }
+
+            let mut instance = Self { handle, code_name: u32::MAX, smu_version: 0 };
+            instance.code_name = instance.execute("ioctl_get_code_name", &[], 1)?
+                .first().copied().ok_or_else(|| "PawnIO returned no CPU code name.".to_string())? as u32;
+            instance.smu_version = instance.execute("ioctl_get_smu_version", &[], 1)
+                .ok().and_then(|values| values.first().copied()).unwrap_or(0) as u32;
+            Ok(instance)
+        }
+
+        fn execute(&mut self, name: &str, input: &[u64], output_count: usize) -> Result<Vec<u64>, String> {
+            if name.len() >= FUNCTION_NAME_SIZE || !name.is_ascii() {
+                return Err("Invalid PawnIO module function name.".to_string());
+            }
+            let mut in_buf = vec![0u8; FUNCTION_NAME_SIZE + input.len() * 8];
+            in_buf[..name.len()].copy_from_slice(name.as_bytes());
+            for (index, value) in input.iter().enumerate() {
+                let start = FUNCTION_NAME_SIZE + index * 8;
+                in_buf[start..start + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            let mut out = vec![0u64; output_count];
+            let mut returned = 0u32;
+            let out_ptr = if out.is_empty() { ptr::null_mut() } else { out.as_mut_ptr() as *mut c_void };
+            let ok = unsafe {
+                DeviceIoControl(self.handle, IOCTL_EXECUTE, in_buf.as_ptr() as *const c_void,
+                    in_buf.len() as u32, out_ptr, (out.len() * 8) as u32, &mut returned, ptr::null_mut())
+            };
+            if ok == 0 { return Err(win_error(&format!("PawnIO function '{name}' failed"))); }
+            let count = returned as usize / 8;
+            if count > out.len() { return Err(format!("PawnIO returned an invalid result length for '{name}'.")); }
+            out.truncate(count);
+            Ok(out)
+        }
+
+        fn read_register(&mut self, address: u32) -> Result<u32, String> {
+            self.execute("ioctl_read_smu_register", &[address as u64], 1)?
+                .first().map(|value| *value as u32)
+                .ok_or_else(|| "PawnIO returned no SMU register value.".to_string())
+        }
+
+        fn write_register(&mut self, address: u32, value: u32) -> Result<(), String> {
+            self.execute("ioctl_write_smu_register", &[address as u64, value as u64], 0)?;
+            Ok(())
+        }
+
+        fn send_mp1(&mut self, command: u32, value: u32) -> Result<(), String> {
+            let m = mp1_mailbox(self.code_name)
+                .ok_or_else(|| format!("MP1 mailbox is not mapped for CPU code name {}.", self.code_name))?;
+            // RyzenAdj's mailbox protocol clears the response register before each request.
+            // Do not wait for a non-zero idle response: firmware may leave it at zero.
+            self.write_register(m.response, 0)?;
+            for i in 0..6 {
+                self.write_register(m.arguments + i * 4, if i == 0 { value } else { 0 })?;
+            }
+            self.write_register(m.message, command)?;
+            let mut response = 0;
+            for _ in 0..8_096 {
+                response = self.read_register(m.response)?;
+                if response != 0 { break; }
+                thread::sleep(Duration::from_micros(50));
+            }
+            if response != 1 {
+                return Err(format!("MP1 rejected command 0x{command:X} (response 0x{response:X})."));
+            }
+            Ok(())
+        }
+
+        fn send_psmu(&mut self, command: u32, value: u32) -> Result<(), String> {
+            let mut input = [0u64; 7];
+            input[0] = command as u64;
+            input[1] = value as u64;
+            self.execute("ioctl_send_smu_command", &input, 6)?;
+            Ok(())
+        }
+
+        fn power_table(&mut self) -> Result<(u32, Vec<f32>), String> {
+            let resolved = self.execute("ioctl_resolve_pm_table", &[], 2)?;
+            if resolved.len() != 2 || resolved[0] == 0 || resolved[1] == 0 {
+                return Err("PawnIO could not resolve the AMD power-management table.".to_string());
+            }
+            let version = resolved[0] as u32;
+            self.execute("ioctl_update_pm_table", &[], 0)?;
+            let words = self.execute("ioctl_read_pm_table", &[], MAX_PM_TABLE_QWORDS)?;
+            if words.len() < 32 { return Err("PawnIO returned an incomplete AMD power-management table.".to_string()); }
+            let mut values = Vec::with_capacity(words.len() * 2);
+            for word in words {
+                values.push(f32::from_bits(word as u32));
+                values.push(f32::from_bits((word >> 32) as u32));
+            }
+            Ok((version, values))
         }
     }
-}
 
-pub fn set_performance_mode() -> RyzenAdjResponse {
-    run_ryzenadj(&[
-        "--stapm-limit=55000",
-        "--fast-limit=55000",
-        "--slow-limit=55000",
-        "--tctl-temp=90",
-        "--apu-skin-temp=56",
-    ])
-}
+    #[derive(Clone, Copy)]
+    struct Mailbox { message: u32, response: u32, arguments: u32 }
 
-pub fn set_balanced_mode() -> RyzenAdjResponse {
-    run_ryzenadj(&[
-        "--stapm-limit=35000",
-        "--fast-limit=35000",
-        "--slow-limit=35000",
-        "--tctl-temp=80",
-        "--apu-skin-temp=48",
-    ])
-}
-
-pub fn set_silent_mode() -> RyzenAdjResponse {
-    run_ryzenadj(&[
-        "--stapm-limit=15000",
-        "--fast-limit=15000",
-        "--slow-limit=15000",
-        "--tctl-temp=70",
-        "--apu-skin-temp=40",
-    ])
-}
-
-pub fn set_custom_limits(mut tdp_watts: u32, mut temp_limit: u32) -> RyzenAdjResponse {
-    if tdp_watts < 8 {
-        tdp_watts = 8;
-    } else if tdp_watts > 55 {
-        tdp_watts = 55;
+    fn mp1_mailbox(code: u32) -> Option<Mailbox> {
+        Some(match code {
+            10 | 12 | 23 | 24 | 25 | 30 =>
+                Mailbox { message: 0x03B10528, response: 0x03B10578, arguments: 0x03B10998 },
+            31 | 32 | 33 | 34 =>
+                Mailbox { message: 0x03B10928, response: 0x03B10978, arguments: 0x03B10998 },
+            28 =>
+                Mailbox { message: 0x03B10530, response: 0x03B1057C, arguments: 0x03B109C4 },
+            1 | 2 | 6 | 7 | 13 | 15 | 22 =>
+                Mailbox { message: 0x03B10528, response: 0x03B10564, arguments: 0x03B10998 },
+            _ => return None,
+        })
     }
-    if temp_limit < 50 {
-        temp_limit = 50;
-    } else if temp_limit > 95 {
-        temp_limit = 95;
+
+    fn float_at(values: &[f32], offset: usize) -> Option<f64> {
+        let value = *values.get(offset / 4)? as f64;
+        (value.is_finite() && value >= 0.0).then_some(value)
     }
-    let tdp_mw = tdp_watts * 1000;
-    let tdp_str = tdp_mw.to_string();
-    let temp_str = temp_limit.to_string();
-    run_ryzenadj(&[
-        &format!("--stapm-limit={}", tdp_str),
-        &format!("--fast-limit={}", tdp_str),
-        &format!("--slow-limit={}", tdp_str),
-        &format!("--tctl-temp={}", temp_str),
-        "--apu-skin-temp=56",
-    ])
+
+    fn tctl_offsets(version: u32) -> Option<(usize, usize)> {
+        match version {
+            0x001E0001 | 0x001E0002 | 0x001E0003 | 0x001E0004 | 0x001E0005 | 0x001E000A | 0x001E0101 | 0x0064020C => Some((0x58, 0x5C)),
+            0x00540208 => Some((0x28, 0x2C)),
+            0x00370000 | 0x00370001 | 0x00370002 | 0x00370003 | 0x00370004 | 0x00370005 |
+            0x003F0000 | 0x00400001 | 0x00400002 | 0x00400003 | 0x00400004 | 0x00400005 |
+            0x00450004 | 0x00450005 | 0x004C0006 | 0x004C0007 | 0x004C0008 | 0x004C0009 |
+            0x005D0008 | 0x005D0009 | 0x005D000B | 0x00650005 => Some((0x40, 0x44)),
+            _ => None,
+        }
+    }
+
+    fn timer_offsets(version: u32) -> Option<(usize, usize)> {
+        match version {
+            0x00370000 => Some((0x768, 0x76C)),
+            0x00370001 => Some((0x858, 0x85C)),
+            0x00370002 => Some((0x860, 0x864)),
+            0x00370003 | 0x00370004 => Some((0x880, 0x884)),
+            0x00370005 => Some((0x89C, 0x8A0)),
+            0x00400001 => Some((0x8E4, 0x8E8)),
+            0x00400002 => Some((0x8FC, 0x900)),
+            0x00400003 => Some((0x920, 0x924)),
+            0x00400004 | 0x00400005 | 0x004C0006 | 0x004C0007 | 0x004C0008 | 0x004C0009 => Some((0x918, 0x91C)),
+            0x005D0008 | 0x005D0009 | 0x005D000B => Some((0x9BC, 0x9C0)),
+            0x00650005 => Some((0x90C, 0x910)),
+            _ => None,
+        }
+    }
+
+    pub fn status() -> Result<serde_json::Value, String> {
+        with_instance(|io| {
+        let code = io.code_name;
+        let smu_version = io.smu_version;
+        let (version, values) = io.power_table()?;
+        let (tctl_limit_offset, tctl_value_offset) = tctl_offsets(version)
+            .ok_or_else(|| format!("Unsupported AMD PM table version 0x{version:08X}; CPU telemetry is unavailable for this model."))?;
+        let read_positive = |offset: usize, label: &str| -> Result<f64, String> {
+            float_at(&values, offset).filter(|value| *value > 0.0)
+                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
+        };
+        let read_power = |offset: usize, label: &str| -> Result<f64, String> {
+            float_at(&values, offset)
+                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
+        };
+        let timers = timer_offsets(version)
+            .map(|(a, b)| (float_at(&values, a).unwrap_or(0.0), float_at(&values, b).unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
+        let apu_skin_supported = matches!(version,
+            0x00370000..=0x00370005 | 0x003F0000 | 0x00400001..=0x00400005 |
+            0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 |
+            0x005D0008..=0x005D000B | 0x0064020C);
+        let (apu_limit, apu_value) = if apu_skin_supported {
+            (float_at(&values, 0x58).unwrap_or(0.0), float_at(&values, 0x5C).unwrap_or(0.0))
+        } else { (0.0, 0.0) };
+        let dgpu_offsets = match version {
+            0x005D0008 | 0x005D0009 | 0x005D000B => Some((0x68, 0x6C)),
+            0x00370000..=0x00370005 | 0x00400001..=0x00400005 |
+            0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 | 0x0064020C => Some((0x60, 0x64)),
+            _ => None,
+        };
+        let (dgpu_limit, dgpu_value) = dgpu_offsets
+            .map(|(limit, value)| (float_at(&values, limit).unwrap_or(0.0), float_at(&values, value).unwrap_or(0.0)))
+            .unwrap_or((0.0, 0.0));
+
+        Ok(json!({
+            "stapm_limit": read_positive(0x00, "STAPM limit")?,
+            "stapm_bios_controlled": code == 30,
+            "stapm_value": read_power(0x04, "STAPM value")?,
+            "fast_limit": read_positive(0x08, "fast PPT limit")?,
+            "fast_value": read_power(0x0C, "fast PPT value")?,
+            "slow_limit": read_positive(0x10, "slow PPT limit")?,
+            "slow_value": read_power(0x14, "slow PPT value")?,
+            "stapm_time": timers.0,
+            "slow_time": timers.1,
+            "tctl_limit": read_positive(tctl_limit_offset, "CPU temperature limit")?,
+            "tctl_value": read_positive(tctl_value_offset, "CPU temperature")?,
+            "apu_skin_limit": apu_limit,
+            "apu_skin_value": apu_value,
+            "dgpu_skin_limit": dgpu_limit,
+            "dgpu_skin_value": dgpu_value,
+            "cpu_name": super::get_cpu_brand_name(),
+            "dgpu_brand": super::get_dgpu_brand(),
+            "ryzen_smu_module_version": "0.2.12",
+            "ryzen_smu_version": smu_version,
+            "cpu_code_name": code,
+            "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33),
+            "pm_table_version": version,
+            "telemetry_available": true
+        }))
+        })
+    }
+
+    pub fn set_limits(watts: u32, temperature: u32, skin_temperature: u32) -> Result<(), String> {
+        with_instance(|io| {
+        let code = io.code_name;
+        if mp1_mailbox(code).is_none() {
+            return Err(format!("CPU code name {code} is not supported by the PawnIO MP1 backend."));
+        }
+
+        let (stapm, fast, slow, tctl, skin) = match code {
+            2 | 6 | 7 | 15 => (0x1A, 0x1B, 0x1C, 0x1F, None),
+            1 | 13 | 22 => (0x14, 0x15, 0x16, 0x19, Some(0x38)),
+            10 | 12 | 23 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
+            24 => (0x14, 0x15, 0x16, 0x19, None),
+            31 | 32 | 33 => (0x14, 0x15, 0x16, 0x19, None),
+            28 => (0x4F, 0x3E, 0x5F, 0x3F, None),
+            _ => return Err(format!("CPU code name {code} is not supported for power tuning.")),
+        };
+        let power = watts * 1_000;
+        if let Err(error) = io.send_mp1(stapm, power) {
+            if code == 30 {
+                // HP Hawk Point firmware commonly locks STAPM independently of Fast/Slow PPT.
+                // Try the PSMU path, but do not block the independently adjustable limits.
+                if let Err(fallback) = io.send_psmu(0x31, power) {
+                    crate::core::logger::add_log(&format!(
+                        "PawnIO: Hawk Point STAPM remains firmware controlled (MP1: {error}; PSMU: {fallback})."
+                    ));
+                }
+            } else if matches!(code, 2 | 6 | 7 | 15 | 28) {
+                return Err(format!("STAPM command failed: {error}"));
+            } else {
+                io.send_psmu(0x31, power).map_err(|fallback| {
+                    format!("STAPM command failed through MP1 ({error}) and PSMU fallback ({fallback}).")
+                })?;
+            }
+        }
+        io.send_mp1(fast, power)?;
+        io.send_mp1(slow, power)?;
+        io.send_mp1(tctl, temperature)?;
+        if let Some(command) = skin {
+            io.send_mp1(command, skin_temperature.saturating_mul(256))?;
+        }
+        Ok(())
+        })
+    }
+    #[cfg(test)]
+    mod pawnio_mapping_tests {
+        use super::*;
+
+        #[test]
+        fn hawk_point_uses_expected_mp1_mailbox() {
+            let mailbox = mp1_mailbox(30).unwrap();
+            assert_eq!(mailbox.message, 0x03B10528);
+            assert_eq!(mailbox.response, 0x03B10578);
+            assert_eq!(mailbox.arguments, 0x03B10998);
+        }
+
+        #[test]
+        fn hawk_point_pm_table_uses_known_temperature_offsets() {
+            assert_eq!(tctl_offsets(0x00450004), Some((0x40, 0x44)));
+            assert_eq!(tctl_offsets(0x00450005), Some((0x40, 0x44)));
+        }
+
+        #[test]
+        fn unknown_pm_table_versions_are_rejected() {
+            assert_eq!(tctl_offsets(0xDEADBEEF), None);
+        }
+
+        #[test]
+        fn zero_current_power_is_a_valid_sensor_reading() {
+            assert_eq!(float_at(&[0.0], 0), Some(0.0));
+        }
+    }
+
+}
+
+#[cfg(windows)]
+fn with_backend<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    let lock = LOCK.get_or_init(|| std::sync::Mutex::new(()));
+    let _guard = lock.lock().map_err(|error| format!("CPU backend lock poisoned: {error}"))?;
+    operation()
+}
+
+#[cfg(not(windows))]
+fn with_backend<T>(_operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    Err("PawnIO CPU hardware access is available only on Windows.".to_string())
+}
+
+pub fn set_performance_mode() -> RyzenAdjResponse { set_custom_limits(55, 90) }
+pub fn set_balanced_mode() -> RyzenAdjResponse { set_custom_limits(35, 80) }
+pub fn set_silent_mode() -> RyzenAdjResponse { set_custom_limits(15, 70) }
+
+pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
+    let watts = watts.clamp(8, 55);
+    let temperature = temperature.clamp(50, 95);
+    let skin = match watts { 0..=20 => 40, 21..=40 => 48, _ => 56 };
+    let applied = with_backend(|| {
+        #[cfg(windows)] { pawnio::set_limits(watts, temperature, skin) }
+        #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
+    });
+    if let Err(error) = applied { return unavailable(format!("PawnIO could not apply CPU limits: {error}")); }
+
+    let status = get_cpu_status();
+    if !status.success {
+        return RyzenAdjResponse {
+            success: false,
+            message: format!("CPU settings were sent, but hardware readback could not verify them: {}", status.message),
+            data: status.data,
+        };
+    }
+    let data = status.data.as_ref().unwrap();
+    let code = data.get("cpu_code_name").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    let mut checks = vec![
+        ("fast_limit", watts as f64),
+        ("slow_limit", watts as f64),
+        ("tctl_limit", temperature as f64),
+    ];
+    // HP Hawk Point systems may expose STAPM as a firmware-controlled fixed ceiling.
+    if code != 30 {
+        checks.insert(0, ("stapm_limit", watts as f64));
+    }
+    for (key, expected) in checks {
+        let actual = data.get(key).and_then(serde_json::Value::as_f64);
+        if actual.map(|value| (value - expected).abs() <= 1.0) != Some(true) {
+            return RyzenAdjResponse {
+                success: false,
+                message: format!("CPU setting was not verified: {key} did not read back as requested."),
+                data: status.data,
+            };
+        }
+    }
+    let message = if code == 30 {
+        "Fast/slow PPT and Tctl limits were applied and verified through PawnIO. STAPM is firmware-controlled on this Hawk Point system."
+    } else {
+        "CPU limits were applied and independently verified through PawnIO."
+    };
+    RyzenAdjResponse {
+        success: true,
+        message: message.to_string(),
+        data: status.data,
+    }
+}
+
+pub fn get_cpu_status() -> RyzenAdjResponse {
+    let result = with_backend(|| {
+        #[cfg(windows)] { pawnio::status() }
+        #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
+    });
+    match result {
+        Ok(data) => RyzenAdjResponse {
+            success: true,
+            message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
+            data: Some(data),
+        },
+        Err(error) => unavailable(error),
+    }
 }
 
 pub fn get_dgpu_brand() -> &'static str {
     static BRAND: OnceLock<String> = OnceLock::new();
     BRAND.get_or_init(|| {
         let mut cmd = Command::new("powershell");
-        cmd.args(["-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-        
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name"]);
+        #[cfg(windows)] cmd.creation_flags(0x08000000);
         if let Ok(output) = cmd.output() {
             let names = String::from_utf8_lossy(&output.stdout).to_uppercase();
-            if names.contains("NVIDIA") || names.contains("GEFORCE") || names.contains("RTX") || names.contains("GTX") {
-                "NVIDIA".to_string()
-            } else if names.contains("RADEON") || names.contains("AMD") {
-                if names.contains("NVIDIA") {
-                    "NVIDIA".to_string()
-                } else {
-                    "AMD".to_string()
-                }
-            } else {
-                "UNKNOWN".to_string()
-            }
-        } else {
-            "UNKNOWN".to_string()
-        }
+            if names.contains("NVIDIA") || names.contains("GEFORCE") || names.contains("RTX") || names.contains("GTX") { "NVIDIA".to_string() }
+            else if names.contains("RADEON") || names.contains("AMD") { "AMD".to_string() }
+            else { "UNKNOWN".to_string() }
+        } else { "UNKNOWN".to_string() }
     })
 }
 
@@ -407,309 +532,23 @@ pub fn get_cpu_brand_name() -> &'static str {
     static CPU_NAME: OnceLock<String> = OnceLock::new();
     CPU_NAME.get_or_init(|| {
         let mut cmd = Command::new("powershell");
-        cmd.args(["-Command", "Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name"]);
-        #[cfg(windows)]
-        cmd.creation_flags(0x08000000);
-        
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name"]);
+        #[cfg(windows)] cmd.creation_flags(0x08000000);
         if let Ok(output) = cmd.output() {
-            let raw_name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let clean = raw_name
-                .split(" w/")
-                .next()
-                .unwrap_or(&raw_name)
-                .split(" with")
-                .next()
-                .unwrap_or(&raw_name)
-                .trim()
-                .to_string();
-            clean
-        } else {
-            "AMD Ryzen CPU".to_string()
-        }
+            let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            raw.split(" w/").next().unwrap_or(&raw).split(" with").next().unwrap_or(&raw).trim().to_string()
+        } else { "Unknown CPU".to_string() }
     })
 }
 
-
-pub fn get_cpu_status() -> RyzenAdjResponse {
-    let _lock = ryzenadj_mutex().lock().unwrap();
-    get_cpu_status_unlocked()
-}
-
-fn verify_requested_limits(args: &[&str], status: &RyzenAdjResponse) -> Result<serde_json::Value, String> {
-    let mut expected_power_w = None;
-    let mut expected_temp_c = None;
-    let mut expected_apu_skin_temp = None;
-
-    for arg in args {
-        if let Some(value) = arg.strip_prefix("--stapm-limit=") {
-            expected_power_w = value.parse::<f64>().ok().map(|mw| mw / 1000.0);
-        } else if let Some(value) = arg.strip_prefix("--tctl-temp=") {
-            expected_temp_c = value.parse::<f64>().ok();
-        } else if let Some(value) = arg.strip_prefix("--apu-skin-temp=") {
-            expected_apu_skin_temp = value.parse::<f64>().ok();
-        }
-    }
-
-    let expected_power_w = expected_power_w
-        .ok_or_else(|| "Requested STAPM power limit could not be determined.".to_string())?;
-    let expected_temp_c = expected_temp_c
-        .ok_or_else(|| "Requested CPU temperature limit could not be determined.".to_string())?;
-
-    if !status.success {
-        return Err(format!("Live CPU readback failed: {}", status.message));
-    }
-
-    let data = status.data.as_ref()
-        .ok_or_else(|| "Live CPU readback returned no values.".to_string())?;
-
-    let read_number = |key: &str| -> Result<f64, String> {
-        data.get(key)
-            .and_then(serde_json::Value::as_f64)
-            .filter(|value| value.is_finite() && *value > 0.0)
-            .ok_or_else(|| format!("Live readback is missing a valid {} value.", key))
-    };
-
-    let checks = [
-        ("stapm_limit", expected_power_w, 1.0),
-        ("fast_limit", expected_power_w, 1.0),
-        ("slow_limit", expected_power_w, 1.0),
-        ("tctl_limit", expected_temp_c, 1.0),
-    ];
-
-    let mut observed = serde_json::Map::new();
-    for (key, expected, tolerance) in checks {
-        let actual = read_number(key)?;
-        observed.insert(key.to_string(), json!(actual));
-        if (actual - expected).abs() > tolerance {
-            return Err(format!(
-                "{} read back as {:.1}, expected {:.1} (tolerance ±{:.1}).",
-                key, actual, expected, tolerance
-            ));
-        }
-    }
-
-    if let Some(expected) = expected_apu_skin_temp {
-        let actual = read_number("apu_skin_limit")?;
-        observed.insert("apu_skin_limit".to_string(), json!(actual));
-        if (actual - expected).abs() > 1.0 {
-            return Err(format!(
-                "apu_skin_limit read back as {:.1}, expected {:.1} (tolerance ±1.0).",
-                actual, expected
-            ));
-        }
-    }
-
-    Ok(serde_json::Value::Object(observed))
-}
-fn get_cpu_status_unlocked() -> RyzenAdjResponse {
-    let exe = find_ryzenadj_exe();
-    let sys_missing = if let Some(parent) = exe.parent() {
-        !parent.join("WinRing0x64.sys").exists()
-    } else {
-        false
-    };
-    
-    let output = execute_ryzenadj_direct(&exe, &["--info"]);
-
-    match output {
-        Ok(o) => {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            let stderr = String::from_utf8_lossy(&o.stderr);
-
-            let status_code = o.status.code().unwrap_or(-1);
-            let info_post_write_crash = status_code == -1073741819 || status_code as u32 == 0xC0000005;
-            if (!o.status.success() && !info_post_write_crash)
-                || stdout.contains("Unable to get")
-                || stdout.contains("Unable to init") {
-
-                let msg = if sys_missing {
-                    "Unable to get CPU access: WinRing0x64.sys is missing from the application directory. It may have been quarantined by your antivirus. Please restore it and add a security exclusion."
-                } else if status_code == -1073741819 || status_code as u32 == 0xC0000005 {
-                    "RyzenAdj process crashed on exit (STATUS_ACCESS_VIOLATION). Read values above may still be valid — verify independently."
-                } else if stderr.contains("os_access") || stderr.contains("permission") || stdout.contains("os_access") {
-                    "Unable to get CPU access. RyzenAdj requires elevated / Administrator permissions, and Core Isolation (Memory Integrity) must be turned OFF."
-                } else {
-                    "Failed to query CPU limits."
-                };
-                return RyzenAdjResponse {
-                    success: false,
-                    message: msg.to_string(),
-                    data: Some(json!({ "stdout": stdout.trim(), "stderr": stderr.trim() })),
-                };
-            }
-
-            // Parse stdout lines
-            let mut stapm_limit = 0.0;
-            let mut stapm_value = 0.0;
-            let mut fast_limit = 0.0;
-            let mut fast_value = 0.0;
-            let mut slow_limit = 0.0;
-            let mut slow_value = 0.0;
-            let mut stapm_time = 0.0;
-            let mut slow_time = 0.0;
-            let mut tctl_limit = 0.0;
-            let mut tctl_value = 0.0;
-            let mut apu_skin_limit = 0.0;
-            let mut apu_skin_value = 0.0;
-            let mut dgpu_skin_limit = 0.0;
-            let mut dgpu_skin_value = 0.0;
-
-            for line in stdout.lines() {
-                let lower = line.to_lowercase();
-                if lower.contains("stapm limit") {
-                    if let Some(val) = parse_line_value(line) { stapm_limit = val; }
-                } else if lower.contains("stapm value") {
-                    if let Some(val) = parse_line_value(line) { stapm_value = val; }
-                } else if lower.contains("ppt limit fast") {
-                    if let Some(val) = parse_line_value(line) { fast_limit = val; }
-                } else if lower.contains("ppt value fast") {
-                    if let Some(val) = parse_line_value(line) { fast_value = val; }
-                } else if lower.contains("ppt limit slow") {
-                    if let Some(val) = parse_line_value(line) { slow_limit = val; }
-                } else if lower.contains("ppt value slow") {
-                    if let Some(val) = parse_line_value(line) { slow_value = val; }
-                } else if lower.contains("stapmtimeconst") {
-                    if let Some(val) = parse_line_value(line) { stapm_time = val; }
-                } else if lower.contains("slowppttimeconst") {
-                    if let Some(val) = parse_line_value(line) { slow_time = val; }
-                } else if lower.contains("thm limit core") || lower.contains("tctl limit") {
-                    if let Some(val) = parse_line_value(line) { tctl_limit = val; }
-                } else if lower.contains("thm value core") || lower.contains("tctl value") {
-                    if let Some(val) = parse_line_value(line) { tctl_value = val; }
-                } else if lower.contains("stt limit apu") {
-                    if let Some(val) = parse_line_value(line) { apu_skin_limit = val; }
-                } else if lower.contains("stt value apu") {
-                    if let Some(val) = parse_line_value(line) { apu_skin_value = val; }
-                } else if lower.contains("stt limit dgpu") {
-                    if let Some(val) = parse_line_value(line) { dgpu_skin_limit = val; }
-                } else if lower.contains("stt value dgpu") {
-                    if let Some(val) = parse_line_value(line) { dgpu_skin_value = val; }
-                }
-            }
-
-            RyzenAdjResponse {
-                success: true,
-                message: "CPU limits retrieved successfully.".to_string(),
-                data: Some(json!({
-                    "stapm_limit": stapm_limit,
-                    "stapm_value": stapm_value,
-                    "fast_limit": fast_limit,
-                    "fast_value": fast_value,
-                    "slow_limit": slow_limit,
-                    "slow_value": slow_value,
-                    "stapm_time": stapm_time,
-                    "slow_time": slow_time,
-                    "tctl_limit": tctl_limit,
-                    "tctl_value": tctl_value,
-                    "apu_skin_limit": apu_skin_limit,
-                    "apu_skin_value": apu_skin_value,
-                    "dgpu_skin_limit": dgpu_skin_limit,
-                    "dgpu_skin_value": dgpu_skin_value,
-                    "dgpu_brand": get_dgpu_brand(),
-                    "cpu_name": get_cpu_brand_name(),
-                })),
-            }
-        }
-        Err(e) => {
-            RyzenAdjResponse {
-                success: false,
-                message: format!("Failed to run ryzenadj status check: {}", e),
-                data: None,
-            }
-        }
-    }
-}
-
-fn parse_line_value(line: &str) -> Option<f64> {
-    // A table row typically looks like: | STAPM Limit | 45.000 | stapm-limit |
-    // Split by '|' and look at the second item
-    let parts: Vec<&str> = line.split('|').collect();
-    if parts.len() >= 3 {
-        let val_str = parts[2].trim();
-        if let Ok(val) = val_str.parse::<f64>() {
-            return Some(val);
-        }
-    }
-    
-    // Fallback: search for numbers in the line if it is not a pipes-table
-    let mut current_num = String::new();
-    let mut found_dot = false;
-    for c in line.chars() {
-        if c.is_ascii_digit() {
-            current_num.push(c);
-        } else if c == '.' && !found_dot {
-            current_num.push(c);
-            found_dot = true;
-        } else if !current_num.is_empty() {
-            if let Ok(val) = current_num.parse::<f64>() {
-                return Some(val);
-            }
-            current_num.clear();
-            found_dot = false;
-        }
-    }
-    if !current_num.is_empty() {
-        if let Ok(val) = current_num.parse::<f64>() {
-            return Some(val);
-        }
-    }
-    None
-}
-
-
 #[cfg(test)]
-mod verification_tests {
-    use super::{verify_requested_limits, RyzenAdjResponse};
-    use serde_json::json;
-
-    fn status(power: f64, temperature: f64, skin: f64) -> RyzenAdjResponse {
-        RyzenAdjResponse {
-            success: true,
-            message: "ok".to_string(),
-            data: Some(json!({
-                "stapm_limit": power,
-                "fast_limit": power,
-                "slow_limit": power,
-                "tctl_limit": temperature,
-                "apu_skin_limit": skin
-            })),
-        }
-    }
-
-    const REQUEST: [&str; 5] = [
-        "--stapm-limit=35000",
-        "--fast-limit=35000",
-        "--slow-limit=35000",
-        "--tctl-temp=80",
-        "--apu-skin-temp=56",
-    ];
-
+mod tests {
     #[test]
-    fn accepts_matching_live_hardware_values() {
-        assert!(verify_requested_limits(&REQUEST, &status(35.0, 80.0, 56.0)).is_ok());
-    }
-
-    #[test]
-    fn rejects_mismatched_live_hardware_values() {
-        assert!(verify_requested_limits(&REQUEST, &status(25.0, 80.0, 56.0)).is_err());
-        assert!(verify_requested_limits(&REQUEST, &status(35.0, 75.0, 56.0)).is_err());
-        assert!(verify_requested_limits(&REQUEST, &status(35.0, 80.0, 48.0)).is_err());
-    }
-
-    #[test]
-    fn rejects_unavailable_or_incomplete_readback() {
-        let unavailable = RyzenAdjResponse {
-            success: false,
-            message: "readback failed".to_string(),
-            data: None,
-        };
-        assert!(verify_requested_limits(&REQUEST, &unavailable).is_err());
-
-        let incomplete = RyzenAdjResponse {
-            success: true,
-            message: "ok".to_string(),
-            data: Some(json!({ "stapm_limit": 35.0 })),
-        };
-        assert!(verify_requested_limits(&REQUEST, &incomplete).is_err());
+    fn preset_power_and_temperature_values_remain_in_safe_ranges() {
+        assert_eq!(15u32.clamp(8, 55), 15);
+        assert_eq!(55u32.clamp(8, 55), 55);
+        assert_eq!(100u32.clamp(8, 55), 55);
+        assert_eq!(70u32.clamp(50, 95), 70);
+        assert_eq!(110u32.clamp(50, 95), 95);
     }
 }

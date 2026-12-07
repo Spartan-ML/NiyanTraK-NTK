@@ -12,11 +12,12 @@ import { CommonModule } from '@angular/common';
         <span class="page-sub">FPU workload on all logical cores</span>
       </div>
 
+      <div *ngIf="!supported" class="feature-notice">Stress testing requires the signed PawnIO driver and supported live CPU temperature telemetry.</div>
       <div class="card stress-config-card">
         <div class="stress-row">
           <span class="field-label">Duration</span>
           <div class="seg-control">
-            <button *ngFor="let d of durationPresets" class="seg-btn"
+            <button *ngFor="let d of durationPresets" class="seg-btn" [disabled]="!supported"
               [class.seg-btn--active]="stressSelectedDuration === d.value"
               (click)="selectDuration.emit(d.value)">
               {{ d.label }}
@@ -26,14 +27,14 @@ import { CommonModule } from '@angular/common';
         <div class="stress-row">
           <span class="field-label">Intensity</span>
           <div class="seg-control">
-            <button *ngFor="let i of intensityPresets" class="seg-btn"
+            <button *ngFor="let i of intensityPresets" class="seg-btn" [disabled]="!supported"
               [class.seg-btn--active]="stressSelectedIntensity === i"
               (click)="selectIntensity.emit(i)">
               {{ i }}
             </button>
           </div>
         </div>
-        <button class="apply-btn" [class.apply-btn--stop]="stressActive" (click)="toggleStress.emit()">
+        <button class="apply-btn" [disabled]="!supported && !stressActive" [class.apply-btn--stop]="stressActive" (click)="toggleStress.emit()">
           {{ stressActive ? 'Stop Stress Test' : 'Start Stress Test' }}
         </button>
       </div>
@@ -55,6 +56,8 @@ import { CommonModule } from '@angular/common';
   styles: [`
     /* ─── STRESS PAGE ─── */
     .page-stress { display: flex; flex-direction: column; gap: 14px; }
+    .feature-notice { padding: 10px 12px; border: 1px solid rgba(245,158,11,.28); border-radius: 8px; background: rgba(245,158,11,.08); color: #fbbf24; font-size: 11px; line-height: 1.5; }
+    .seg-btn:disabled { opacity: .35; cursor: not-allowed; }
     .page-title-row { display: flex; flex-direction: column; gap: 3px; }
     .page-sub { font-size: 10px; color: #888; }
     .stress-config-card { gap: 14px; }
@@ -114,6 +117,7 @@ import { CommonModule } from '@angular/common';
   `]
 })
 export class StressPanelComponent implements OnInit {
+  @Input() supported = false;
   @Input() stressActive: boolean = false;
   @Input() stressDuration: number = 0;
   @Input() stressTotal: number = 60;

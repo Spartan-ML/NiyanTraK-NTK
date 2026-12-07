@@ -1,4 +1,4 @@
-import { Component, OnInit, OnDestroy, DoCheck, inject, ElementRef, ViewChild, Output, EventEmitter } from '@angular/core';
+import { Component, Input, OnInit, OnDestroy, DoCheck, inject, ElementRef, ViewChild, Output, EventEmitter } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { FanCurveService } from '../../fan-curve.service';
@@ -9,7 +9,7 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
   standalone: true,
   imports: [CommonModule, FormsModule],
   template: `
-    <div class="card fancurve-card">
+    <div class="card fancurve-card" [class.fancurve-card--unavailable]="!supported">
       <div class="card-header">
         <div class="header-text">
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -19,18 +19,20 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
         <div class="header-actions">
           <!-- Advanced Checkbox with Danger Sign -->
           <label class="advanced-checkbox-label">
-            <input type="checkbox" [(ngModel)]="config.advanced" (change)="onAdvancedChange()" class="adv-checkbox" />
+            <input type="checkbox" [disabled]="!supported" [(ngModel)]="config.advanced" (change)="onAdvancedChange()" class="adv-checkbox" />
             <span class="adv-text adv-text--danger">Disable Safety Limits (Unlock 0 RPM)</span>
             <span *ngIf="config.advanced" class="danger-icon" [class.blink-danger]="shouldBlinkDanger">⚠️</span>
           </label>
 
-          <button class="reset-btn" (click)="resetToDefault()">Reset Defaults</button>
-          <button class="pill-toggle" [class.pill-toggle--on]="config.enabled"
+          <button class="reset-btn" [disabled]="!supported" (click)="resetToDefault()">Reset Defaults</button>
+          <button class="pill-toggle" [disabled]="!supported" [class.pill-toggle--on]="config.enabled"
             (click)="toggleSmartAuto()" role="switch" [attr.aria-checked]="config.enabled">
             <span class="pill-thumb"></span>
           </button>
         </div>
       </div>
+
+      <div *ngIf="!supported" class="feature-notice">Smart Auto requires the signed PawnIO driver and supported live CPU temperature telemetry. Manual fan control remains available.</div>
 
       <!-- Graph Container -->
       <div class="graph-container">
@@ -279,7 +281,7 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
           </div>
         </div>
 
-        <button class="save-apply-btn" (click)="saveAndApply()">Save & Apply Curve</button>
+        <button class="save-apply-btn" [disabled]="!supported" (click)="saveAndApply()">Save & Apply Curve</button>
       </div>
     </div>
 
@@ -299,6 +301,9 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
     </div>
   `,
   styles: [`
+    .feature-notice { padding: 10px 12px; border: 1px solid rgba(245,158,11,.28); border-radius: 8px; background: rgba(245,158,11,.08); color: #fbbf24; font-size: 11px; line-height: 1.5; }
+    .fancurve-card--unavailable .graph-container, .fancurve-card--unavailable .controls-section { opacity: .4; pointer-events: none; }
+    .fancurve-card button:disabled { opacity: .35; cursor: not-allowed; }
     .fancurve-card {
       padding: 14px;
       display: flex;
@@ -828,6 +833,7 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
   `]
 })
 export class FanCurvePanelComponent implements OnInit, OnDestroy, DoCheck {
+  @Input() supported = false;
   private fanCurveService = inject(FanCurveService);
   private ryzenService = inject(RyzenService);
 
@@ -1409,6 +1415,7 @@ export class FanCurvePanelComponent implements OnInit, OnDestroy, DoCheck {
   }
 
   toggleSmartAuto() {
+    if (!this.supported) return;
     this.config.enabled = !this.config.enabled;
   }
 
@@ -1496,6 +1503,7 @@ export class FanCurvePanelComponent implements OnInit, OnDestroy, DoCheck {
   }
 
   async saveAndApply() {
+    if (!this.supported) return;
     const messages = [
       'Whispering to the fans...',
       'Optimizing wind tunnels...',

@@ -153,6 +153,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
                 <app-fan-control
                   [mode]="fanMode"
                   [level]="fanLevel"
+                  [smartFanSupported]="smartFanSupported"
                   (modeChange)="setFanMode($event)"
                   (levelChange)="fanLevel = $event"
                   (apply)="applyFan()"
@@ -164,6 +165,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
                   <app-cpu-power-panel
                     [mode]="cpuMode"
                     [tdp]="cpuTdp"
+                    [supported]="cpuTuningSupported"
                     (tdpChange)="cpuTdp = $event; cpuMode = 'custom'; profileName = 'custom'"
                     [tempLimit]="cpuTempLimit"
                     (tempLimitChange)="cpuTempLimit = $event; cpuMode = 'custom'; profileName = 'custom'"
@@ -175,6 +177,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
               <!-- STRESS TEST DETAIL PAGE -->
               <app-stress-panel *ngIf="activePage === 'stress'"
                 [stressActive]="stressActive"
+                [supported]="stressTestingSupported"
                 [stressDuration]="stressDuration"
                 [stressTotal]="stressTotal"
                 [stressSelectedDuration]="stressSelectedDuration"
@@ -188,7 +191,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
               <app-settings-panel *ngIf="activePage === 'settings'" (showToast)="showToast($event.message, $event.type)"></app-settings-panel>
 
                <!-- FAN CURVE PANEL -->
-              <app-fan-curve-panel *ngIf="activePage === 'fancurve'" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel>
+              <app-fan-curve-panel [supported]="smartFanSupported" *ngIf="activePage === 'fancurve'" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel>
 
               <!-- ABOUT PANEL -->
               <app-about-panel *ngIf="activePage === 'about'" (showToast)="showToast($event.message, $event.type)"></app-about-panel>
@@ -342,6 +345,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // Profile
   profileName = '';
+
+  cpuTuningSupported: boolean = false;
+  smartFanSupported: boolean = false;
+  stressTestingSupported: boolean = false;
 
   // CPU state
   cpuTdp = 35;
@@ -705,6 +712,9 @@ export class AppComponent implements OnInit, OnDestroy {
   async pollCpuStatus() {
     const res = await this.ryzenService.getStatus();
     if (res.success && res.data) {
+      this.cpuTuningSupported = res.data.power_tuning_supported === true;
+      this.smartFanSupported = res.data.telemetry_available === true;
+      this.stressTestingSupported = res.data.telemetry_available === true;
       this.cpuLimits = res.data;
       this.cpuErrorMsg = '';
       if (this.cpuLimits.smart_fan_enabled && this.cpuLimits.smart_fan_active_level !== undefined) {
@@ -735,14 +745,21 @@ export class AppComponent implements OnInit, OnDestroy {
         this.cpuTempLimit = Math.round(this.cpuLimits.tctl_limit);
       }
     } else {
+      this.cpuTuningSupported = false;
+      this.smartFanSupported = false;
+      this.stressTestingSupported = false;
       this.cpuLimits = null;
-      this.cpuErrorMsg = res.message || 'RyzenAdj requires Administrator privileges.';
+      this.cpuErrorMsg = res.message || 'Install the official signed PawnIO driver to enable CPU telemetry.';
     }
   }
 
   // ── CPU mode ──
 
   async applyCpuMode(mode: 'performance' | 'balanced' | 'silent' | 'bed') {
+    if (!this.cpuTuningSupported) {
+      this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
+      return;
+    }
     const label = mode === 'bed' ? 'Bed Mode' : mode.toUpperCase();
     this.showToast(`Calibrating for ${label}...`, 'info');
 
@@ -763,6 +780,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async applyCustomTdp() {
+    if (!this.cpuTuningSupported) {
+      this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
+      return;
+    }
     this.showToast('Adjusting thermal limits...', 'info');
 
     this.cpuMode = 'custom';
@@ -833,6 +854,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async setFanMode(mode: 'hp-auto' | 'smart-auto' | 'manual') {
+    if (mode === 'smart-auto' && !this.smartFanSupported) {
+      this.showToast('Smart Auto requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
+      return;
+    }
     const previousSmartFanEnabled = this.fanCurveService.config.enabled;
 
     if (mode === 'smart-auto') {
@@ -1086,6 +1111,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async toggleStressTest() {
+    if (!this.stressTestingSupported && !this.stressActive) {
+      this.showToast('CPU stress testing requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
+      return;
+    }
     if (this.stressActive) {
       const active = await this.ryzenService.stopCpuStress();
       this.stressActive = active;

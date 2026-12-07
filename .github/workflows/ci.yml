@@ -57,11 +57,38 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Fetch and verify signed PawnIO RyzenSMU module
+        shell: pwsh
+        run: ./scripts/fetch-pawnio-module.ps1
+
       - name: Run Rust unit tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build Windows installers
         run: npm run tauri -- build
+
+      - name: Verify legacy hardware drivers are not packaged
+        shell: pwsh
+        run: |
+          $forbidden = @("WinRing0x64.sys", "WinRing0x64.dll", "inpoutx64.dll", "ryzenadj.exe", "libryzenadj.dll")
+          $found = Get-ChildItem "src-tauri" -Recurse -File | Where-Object { $forbidden -contains $_.Name }
+          if ($found) {
+            $found | ForEach-Object { Write-Error "Forbidden legacy hardware component found: $($_.FullName)" }
+            throw "Legacy vulnerable hardware components must not be present in the source or installer inputs."
+          }
+          $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          if ($config.bundle.resources -contains "resources/ryzenadj-win64/*") {
+            throw "Legacy RyzenAdj resources must not be bundled."
+          }
+          if (-not (Test-Path "src-tauri/resources/pawnio/RyzenSMU.bin")) {
+            throw "Verified PawnIO RyzenSMU module is missing from the installer inputs."
+          }
+          if (-not (Test-Path "src-tauri/resources/pawnio/RyzenSMU.p")) {
+            throw "PawnIO RyzenSMU source must accompany the signed module."
+          }
+          if (-not (Test-Path "src-tauri/resources/pawnio/COPYING")) {
+            throw "PawnIO LGPL license must accompany the signed module."
+          }
 
       - name: Verify installer outputs
         shell: pwsh
