@@ -1038,15 +1038,26 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // ── Stress ──
 
+  private startStressStatusTimer() {
+    if (this.stressTimerInterval) clearInterval(this.stressTimerInterval);
+    this.stressTimerInterval = setInterval(async () => {
+      this.stressDuration++;
+      const active = await this.ryzenService.getStressStatus();
+      this.stressActive = active;
+      if (!active && this.stressTimerInterval) {
+        clearInterval(this.stressTimerInterval);
+        this.stressTimerInterval = null;
+        this.showToast('Stress test finished or was stopped by thermal safety.', 'info');
+      }
+    }, 1000);
+  }
+
   async checkStressStatus() {
     const active = await this.ryzenService.getStressStatus();
     this.stressActive = active;
     if (active && !this.stressTimerInterval) {
       this.stressDuration = 0;
-      this.stressTimerInterval = setInterval(() => {
-        this.stressDuration++;
-        if (this.stressDuration >= this.stressTotal) this.toggleStressTest();
-      }, 1000);
+      this.startStressStatusTimer();
     }
   }
 
@@ -1057,17 +1068,14 @@ export class AppComponent implements OnInit, OnDestroy {
       if (this.stressTimerInterval) { clearInterval(this.stressTimerInterval); this.stressTimerInterval = null; }
       this.showToast('Stress test terminated.', 'info');
     } else {
-      const active = await this.ryzenService.startCpuStress();
+      const active = await this.ryzenService.startCpuStress(this.stressSelectedDuration, this.stressSelectedIntensity);
       this.stressActive = active;
       if (active) {
         this.stressDuration = 0;
-        this.stressTimerInterval = setInterval(() => {
-          this.stressDuration++;
-          if (this.stressDuration >= this.stressTotal) this.toggleStressTest();
-        }, 1000);
+        this.startStressStatusTimer();
         this.showToast(`Stress test started — ${this.stressTotal}s at ${this.stressSelectedIntensity}`, 'success');
       } else {
-        this.showToast('Failed to start stress test.', 'error');
+        this.showToast('Failed to start stress test. Check CPU temperature and RyzenAdj telemetry.', 'error');
       }
     }
   }
