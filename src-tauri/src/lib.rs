@@ -168,10 +168,6 @@ fn load_config_internal(app: &tauri::AppHandle) -> AppConfig {
         ));
         config.smart_fan_config = SmartFanConfig::default();
     }
-    if config.smart_fan_config.enabled {
-        crate::core::logger::add_log("Smart Fan was disabled because safe CPU temperature telemetry is unavailable.");
-        config.smart_fan_config.enabled = false;
-    }
     config
 }
 
@@ -188,9 +184,11 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, mut config: AppConfig) -> Result<(), String> {
+fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
     validate_smart_fan_config(&config.smart_fan_config)?;
-    config.smart_fan_config.enabled = false;
+    if config.smart_fan_config.enabled {
+        require_cpu_telemetry()?;
+    }
     state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
     state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
     if let Ok(mut smart_fan) = state.smart_fan.lock() {
@@ -243,10 +241,23 @@ fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> Result<Strin
     Ok(output)
 }
 
+fn require_cpu_telemetry() -> Result<(), String> {
+    let status = crate::core::ryzen_adj::get_cpu_status();
+    let valid_temperature = status.data.as_ref()
+        .and_then(|data| data.get("tctl_value"))
+        .and_then(serde_json::Value::as_f64)
+        .map(|value| value.is_finite() && value > 0.0 && value <= 150.0)
+        .unwrap_or(false);
+    if !status.success || !valid_temperature {
+        return Err(format!("Smart Auto requires live PawnIO CPU temperature telemetry: {}", status.message));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn set_smart_fan_config(state: tauri::State<'_, AppState>, config: SmartFanConfig) -> Result<(), String> {
     if config.enabled {
-        return Err("Smart Auto fan curves are temporarily unavailable because safe CPU temperature telemetry is not available.".to_string());
+        require_cpu_telemetry()?;
     }
     validate_smart_fan_config(&config)?;
     let mut smart_fan = state.smart_fan.lock().map_err(|e| e.to_string())?;
@@ -527,6 +538,26 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
                 }
             }
         }
+    } else if let Ok(mut smart_fan) = state.smart_fan.lock() {
+        if smart_fan.config.enabled {
+            smart_fan.config.enabled = false;
+            smart_fan.temp_history.clear();
+            match apply_fan_mode("39:39") {
+                Ok(_) => {
+                    smart_fan.last_applied_level = 39;
+                    smart_fan.manual_target_level = 39;
+                    smart_fan.has_applied = true;
+                    smart_fan.last_applied_time = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    crate::core::logger::add_log("Smart Fan stopped: CPU telemetry was lost; fans were set to maximum as a safety fallback.");
+                }
+                Err(error) => crate::core::logger::add_log(&format!(
+                    "Smart Fan stopped after CPU telemetry loss, but maximum fan fallback failed: {error}"
+                )),
+            }
+        }
     }
     res
 }
@@ -745,7 +776,7 @@ pub fn run() {
         ])
         .setup(|app| {
             // Load and reapply settings immediately on boot
-            let config = load_config_internal(app.app_handle());
+            let mut config = load_config_internal(app.app_handle());
             
             // 1. Sync AppState parameters
             let state = app.state::<AppState>();
@@ -755,9 +786,18 @@ pub fn run() {
                 smart_fan.config = config.smart_fan_config.clone();
             }
 
-            // CPU tuning is not restored: the former WinRing0 backend has been removed.
-            crate::core::logger::add_log("[Boot Config] CPU tuning is disabled pending a safe hardware backend.");
-            println!("[Boot Config] CPU tuning is disabled pending a safe hardware backend.");
+            // Restore Smart Auto only when the signed PawnIO backend provides live CPU telemetry.
+            if config.smart_fan_config.enabled {
+                if let Err(error) = require_cpu_telemetry() {
+                    config.smart_fan_config.enabled = false;
+                    if let Ok(mut smart_fan) = state.smart_fan.lock() {
+                        smart_fan.config.enabled = false;
+                    }
+                    crate::core::logger::add_log(&format!("[Boot Config] Smart Auto disabled because PawnIO telemetry is unavailable: {error}"));
+                }
+            }
+
+            // Saved CPU limits are not automatically reapplied at startup.
 
             // Restore the saved fan behavior independently of CPU tuning.
             // Smart Fan owns the hardware when enabled; otherwise restore the
