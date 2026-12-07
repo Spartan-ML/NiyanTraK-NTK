@@ -79,8 +79,11 @@ export class FanCurveService {
   async syncWithBackend(): Promise<void> {
     try {
       await this.loadFromStorage();
-      // Old local settings may still request Smart Auto; fail closed without thermal telemetry.
-      this.config = { ...this.config, enabled: false };
+      const status = await this.ryzenService.getStatus();
+      if (!status.success || !status.data?.telemetry_available) {
+        this.config = { ...this.config, enabled: false };
+        return;
+      }
       await this.ryzenService.setSmartFanConfig(this.config);
     } catch (e) {
       console.error('[FanCurveService] Failed to sync config with backend:', e);

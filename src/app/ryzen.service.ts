@@ -39,6 +39,10 @@ export interface RyzenAdjResponse {
     stderr?: string;
     smart_fan_enabled?: boolean;
     smart_fan_active_level?: number;
+    telemetry_available?: boolean;
+    power_tuning_supported?: boolean;
+    cpu_code_name?: number;
+    pm_table_version?: number;
     smart_fan_decision_temp?: number;
   };
 }

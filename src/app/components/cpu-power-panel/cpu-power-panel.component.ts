@@ -8,7 +8,7 @@ import { FormsModule } from '@angular/forms';
   imports: [CommonModule, FormsModule],
   template: `
     <div class="card">
-      <div *ngIf="!supported" class="feature-notice">CPU power controls and live temperature telemetry are temporarily disabled while the vulnerable legacy driver is removed.</div>
+      <div *ngIf="!supported" class="feature-notice">Install the official signed PawnIO driver to enable CPU controls and live telemetry on supported Ryzen CPUs.</div>
       <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 4px;">
         <h2 class="section-title" style="margin: 0;">CPU Power & Limits</h2>
         <button class="apply-btn-inline" [disabled]="!supported" (click)="apply.emit()">Apply</button>

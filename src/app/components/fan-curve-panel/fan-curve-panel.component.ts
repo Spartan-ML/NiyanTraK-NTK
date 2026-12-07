@@ -32,7 +32,7 @@ import { RyzenService, FanCurvePoint } from '../../ryzen.service';
         </div>
       </div>
 
-      <div *ngIf="!supported" class="feature-notice">Smart Auto fan curves are temporarily disabled because safe CPU temperature telemetry is unavailable. Manual fan control remains available.</div>
+      <div *ngIf="!supported" class="feature-notice">Smart Auto requires the official signed PawnIO driver and supported CPU temperature telemetry. Manual fan control remains available.</div>
 
       <!-- Graph Container -->
       <div class="graph-container">

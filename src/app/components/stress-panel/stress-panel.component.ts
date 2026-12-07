@@ -12,7 +12,7 @@ import { CommonModule } from '@angular/common';
         <span class="page-sub">FPU workload on all logical cores</span>
       </div>
 
-      <div *ngIf="!supported" class="feature-notice">Stress testing is temporarily disabled because it requires reliable CPU temperature telemetry for automatic thermal shutdown.</div>
+      <div *ngIf="!supported" class="feature-notice">Install the official signed PawnIO driver to enable stress testing with automatic thermal shutdown.</div>
       <div class="card stress-config-card">
         <div class="stress-row">
           <span class="field-label">Duration</span>

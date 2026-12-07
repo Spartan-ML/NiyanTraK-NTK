@@ -712,6 +712,9 @@ export class AppComponent implements OnInit, OnDestroy {
   async pollCpuStatus() {
     const res = await this.ryzenService.getStatus();
     if (res.success && res.data) {
+      this.cpuTuningSupported = res.data.power_tuning_supported === true;
+      this.smartFanSupported = res.data.telemetry_available === true;
+      this.stressTestingSupported = res.data.telemetry_available === true;
       this.cpuLimits = res.data;
       this.cpuErrorMsg = '';
       if (this.cpuLimits.smart_fan_enabled && this.cpuLimits.smart_fan_active_level !== undefined) {
@@ -742,8 +745,11 @@ export class AppComponent implements OnInit, OnDestroy {
         this.cpuTempLimit = Math.round(this.cpuLimits.tctl_limit);
       }
     } else {
+      this.cpuTuningSupported = false;
+      this.smartFanSupported = false;
+      this.stressTestingSupported = false;
       this.cpuLimits = null;
-      this.cpuErrorMsg = res.message || 'RyzenAdj requires Administrator privileges.';
+      this.cpuErrorMsg = res.message || 'Install the official signed PawnIO driver to enable CPU telemetry.';
     }
   }
 
@@ -751,7 +757,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async applyCpuMode(mode: 'performance' | 'balanced' | 'silent' | 'bed') {
     if (!this.cpuTuningSupported) {
-      this.showToast('CPU power tuning is temporarily unavailable while the vulnerable legacy driver is removed.', 'error');
+      this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
       return;
     }
     const label = mode === 'bed' ? 'Bed Mode' : mode.toUpperCase();
@@ -775,7 +781,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async applyCustomTdp() {
     if (!this.cpuTuningSupported) {
-      this.showToast('CPU power tuning is temporarily unavailable while the vulnerable legacy driver is removed.', 'error');
+      this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
       return;
     }
     this.showToast('Adjusting thermal limits...', 'info');
@@ -849,7 +855,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async setFanMode(mode: 'hp-auto' | 'smart-auto' | 'manual') {
     if (mode === 'smart-auto' && !this.smartFanSupported) {
-      this.showToast('Smart Auto fan curves are unavailable without safe CPU temperature telemetry.', 'error');
+      this.showToast('Smart Auto requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
       return;
     }
     const previousSmartFanEnabled = this.fanCurveService.config.enabled;
@@ -1106,7 +1112,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   async toggleStressTest() {
     if (!this.stressTestingSupported && !this.stressActive) {
-      this.showToast('CPU stress testing is unavailable because safe CPU temperature telemetry is not currently available.', 'error');
+      this.showToast('CPU stress testing requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
       return;
     }
     if (this.stressActive) {
