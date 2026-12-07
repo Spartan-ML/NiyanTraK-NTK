@@ -83,6 +83,12 @@ jobs:
           if (-not (Test-Path "src-tauri/resources/pawnio/RyzenSMU.bin")) {
             throw "Verified PawnIO RyzenSMU module is missing from the installer inputs."
           }
+          if (-not (Test-Path "src-tauri/resources/pawnio/RyzenSMU.p")) {
+            throw "PawnIO RyzenSMU source must accompany the signed module."
+          }
+          if (-not (Test-Path "src-tauri/resources/pawnio/COPYING")) {
+            throw "PawnIO LGPL license must accompany the signed module."
+          }
 
       - name: Verify installer outputs
         shell: pwsh

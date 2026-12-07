@@ -8,7 +8,7 @@ Do not restore WinRing0, create antivirus exclusions, disable Memory Integrity, 
 
 ## PawnIO replacement
 
-CPU access now uses the official signed PawnIO driver and the signed RyzenSMU.bin module from PawnIO.Modules release 0.2.12. The module is staged during Windows CI from the pinned upstream release archive; the archive SHA-256 is verified before extraction.
+CPU access now uses the official signed PawnIO driver and the signed RyzenSMU.bin module from PawnIO.Modules release 0.2.12. The module is staged during Windows CI from the pinned upstream release archive; the archive SHA-256 is verified before extraction. The matching Pawn source file and LGPL-2.1 license are included alongside the binary.
 
 NiyanTraK does not install the PawnIO kernel driver automatically. Users must install the official signed edition from https://pawnio.eu and consent to its driver installation separately. The unsigned unrestricted edition is not supported.
 

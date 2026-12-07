@@ -94,6 +94,7 @@ To compile NiyanTraK from source, make sure you have the following installed:
 
 4. Build Production Bundle Installer:
    ```bash
+   powershell -ExecutionPolicy Bypass -File ./scripts/fetch-pawnio-module.ps1
    npm run tauri build
    ```
    The compiled `.msi` and `.exe` installers will be generated under `src-tauri/target/release/bundle/`.
