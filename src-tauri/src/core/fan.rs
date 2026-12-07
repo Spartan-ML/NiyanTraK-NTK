@@ -1,49 +1,85 @@
-pub fn apply_fan_mode(mode: &str) -> String {
-    // 1. Resolve relative to the current running executable (works in production installations)
-    let mut resolved_script = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|dir| dir.join("resources").join("OmenHwCtl.ps1")))
-        .filter(|p| p.exists())
-        .map(|p| p.to_string_lossy().to_string());
+pub fn parse_fan_mode(mode: &str) -> Result<(String, u32), String> {
+    let (cpu_level, gpu_level) = match mode {
+        "silent" => (19, 19),
+        "balanced" | "bed" | "medium" => (30, 30),
+        "high" | "turbo" => (34, 34),
+        "max" => (39, 39),
+        custom => {
+            let (cpu, gpu) = custom
+                .split_once(':')
+                .ok_or_else(|| format!("Unsupported fan mode: {}", mode))?;
+            if gpu.contains(':') {
+                return Err("Fan level must contain exactly two values.".to_string());
+            }
 
-    // 2. Fallback: check current working directory resources directory (standard for tauri dev and cargo runs)
-    if resolved_script.is_none() {
-        let dev_path = std::path::Path::new("resources").join("OmenHwCtl.ps1");
-        if dev_path.exists() {
-            resolved_script = Some(dev_path.to_string_lossy().to_string());
+            let parse_level = |value: &str| -> Result<u32, String> {
+                if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("Fan levels must be numeric values.".to_string());
+                }
+
+                let level = value
+                    .parse::<u32>()
+                    .map_err(|_| "Fan level is outside the supported range.".to_string())?;
+                if level != 0 && !(8..=39).contains(&level) {
+                    return Err("Fan levels must be 0 or between 8 and 39.".to_string());
+                }
+                Ok(level)
+            };
+
+            (parse_level(cpu)?, parse_level(gpu)?)
         }
-    }
-
-    // 3. Fallback: default to local script name in current working directory
-    let script_path = resolved_script.unwrap_or_else(|| String::from("OmenHwCtl.ps1"));
-
-    let level = match mode {
-        "silent" => "19:19",
-        "balanced" | "bed" => "30:30",
-        "medium" => "30:30",
-        "high" => "34:34",
-        "turbo" => "34:34",
-        "max" => "39:39",
-        custom if custom.contains(':') => custom,
-        _ => "30:30",
     };
 
-    let full_command = format!("& '{}' -SetFanLevel {}", script_path, level);
+    Ok((format!("{:02}:{:02}", cpu_level, gpu_level), cpu_level))
+}
+
+pub fn apply_fan_mode(mode: &str) -> Result<String, String> {
+    let (level, _) = parse_fan_mode(mode)?;
+
+    // Resolve the script relative to the installed executable first.
+    let script_path = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("resources").join("OmenHwCtl.ps1")))
+        .filter(|path| path.exists())
+        .or_else(|| {
+            let dev_path = std::path::Path::new("resources").join("OmenHwCtl.ps1");
+            dev_path.exists().then_some(dev_path)
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("OmenHwCtl.ps1"));
+
+    // PowerShell single-quoted strings escape embedded quotes by doubling them.
+    let escaped_script_path = script_path.to_string_lossy().replace('\'', "''");
+    let full_command = format!("& '{}' -SetFanLevel '{}'", escaped_script_path, level);
 
     match crate::core::ps_session::run_command(&full_command) {
-        Ok(output_str) => {
-            let log_msg = format!("Fan Mode - Applied Level [{}], Mode [{}], output: {}", level, mode, output_str.trim());
-            crate::core::logger::add_log(&log_msg);
-
-            format!(
-                "fan mode: {}\nlevel: {}\nstdout:\n{}\nstderr:\n",
-                mode, level, output_str
-            )
+        Ok(output) if output.contains("+ OK") && !output.contains("- Failed:") => {
+            crate::core::logger::add_log(&format!(
+                "Fan Mode - Applied Level [{}], Mode [{}], output: {}",
+                level, mode, output.trim()
+            ));
+            Ok(output)
         }
-        Err(e) => {
-            let log_msg = format!("Fan Mode - Applied Level [{}], Mode [{}], Error: {}", level, mode, e);
-            crate::core::logger::add_log(&log_msg);
-            format!("execution error: {}", e)
+        Ok(output) => {
+            let message = if let Some(error) = output.lines().find(|line| line.contains("- Failed:")) {
+                error.trim().to_string()
+            } else if output.trim().is_empty() {
+                "Fan controller returned no confirmation.".to_string()
+            } else {
+                format!("Fan controller did not confirm the requested change: {}", output.trim())
+            };
+            crate::core::logger::add_log(&format!(
+                "Fan Mode - Failed Level [{}], Mode [{}]: {}",
+                level, mode, message
+            ));
+            Err(message)
+        }
+        Err(error) => {
+            let message = format!("Failed to execute fan controller: {}", error);
+            crate::core::logger::add_log(&format!(
+                "Fan Mode - Failed Level [{}], Mode [{}]: {}",
+                level, mode, message
+            ));
+            Err(message)
         }
     }
 }
@@ -92,7 +128,9 @@ pub struct SmartFanState {
     pub config: SmartFanConfig,
     pub temp_history: Vec<f64>,
     pub last_applied_level: u32,
+    pub manual_target_level: u32,
     pub last_applied_time: u64,
+    pub has_applied: bool,
 }
 
 impl Default for SmartFanState {
@@ -101,7 +139,9 @@ impl Default for SmartFanState {
             config: SmartFanConfig::default(),
             temp_history: Vec::new(),
             last_applied_level: 0,
+            manual_target_level: 0,
             last_applied_time: 0,
+            has_applied: false,
         }
     }
 }
@@ -193,29 +233,58 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
         .unwrap_or_default()
         .as_secs();
 
-    let mut applied_change = false;
+    let should_apply = !state.has_applied
+        || target_level > state.last_applied_level
+        || (target_level < state.last_applied_level
+            && current_time.saturating_sub(state.last_applied_time) >= state.config.cooldown_secs);
 
-    if state.last_applied_level == 0 {
-        state.last_applied_level = target_level;
-        state.last_applied_time = current_time;
+    let mut applied_change = false;
+    if should_apply {
         let padded = format!("{:02}", target_level);
-        apply_fan_mode(&format!("{}:{}", padded, padded));
-        applied_change = true;
-    } else if target_level > state.last_applied_level {
-        state.last_applied_level = target_level;
-        state.last_applied_time = current_time;
-        let padded = format!("{:02}", target_level);
-        apply_fan_mode(&format!("{}:{}", padded, padded));
-        applied_change = true;
-    } else if target_level < state.last_applied_level {
-        if current_time - state.last_applied_time >= state.config.cooldown_secs {
-            state.last_applied_level = target_level;
-            state.last_applied_time = current_time;
-            let padded = format!("{:02}", target_level);
-            apply_fan_mode(&format!("{}:{}", padded, padded));
-            applied_change = true;
+        match apply_fan_mode(&format!("{}:{}", padded, padded)) {
+            Ok(_) => {
+                state.last_applied_level = target_level;
+                state.last_applied_time = current_time;
+                state.has_applied = true;
+                applied_change = true;
+            }
+            Err(error) => {
+                crate::core::logger::add_log(&format!(
+                    "Smart Fan - Failed to apply level {}: {}",
+                    target_level, error
+                ));
+            }
         }
     }
 
     (state.last_applied_level, decision_temp, is_instant, applied_change)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::parse_fan_mode;
+
+    #[test]
+    fn parses_supported_named_modes() {
+        assert_eq!(parse_fan_mode("silent").unwrap(), ("19:19".to_string(), 19));
+        assert_eq!(parse_fan_mode("balanced").unwrap(), ("30:30".to_string(), 30));
+        assert_eq!(parse_fan_mode("high").unwrap(), ("34:34".to_string(), 34));
+        assert_eq!(parse_fan_mode("max").unwrap(), ("39:39".to_string(), 39));
+    }
+
+    #[test]
+    fn parses_independent_fan_levels() {
+        assert_eq!(parse_fan_mode("08:39").unwrap(), ("08:39".to_string(), 8));
+        assert_eq!(parse_fan_mode("0:0").unwrap(), ("00:00".to_string(), 0));
+    }
+
+    #[test]
+    fn rejects_invalid_or_unsafe_fan_levels() {
+        assert!(parse_fan_mode("40:20").is_err());
+        assert!(parse_fan_mode("7:20").is_err());
+        assert!(parse_fan_mode("10:20:30").is_err());
+        assert!(parse_fan_mode("10; Write-Output hacked:20").is_err());
+        assert!(parse_fan_mode("unknown").is_err());
+    }
 }
