@@ -124,6 +124,76 @@ impl Default for SmartFanConfig {
     }
 }
 
+pub fn validate_smart_fan_config(config: &SmartFanConfig) -> Result<(), String> {
+    if !(3..=8).contains(&config.points.len()) {
+        return Err("Fan curve must contain between 3 and 8 points.".to_string());
+    }
+
+    if !config.instant_spool_temp.is_finite()
+        || !(70.0..=95.0).contains(&config.instant_spool_temp)
+    {
+        return Err("Instant spool temperature must be between 70°C and 95°C.".to_string());
+    }
+
+    if !(1..=10).contains(&config.average_poll_size) {
+        return Err("Rolling average size must be between 1 and 10 samples.".to_string());
+    }
+
+    if !(5..=30).contains(&config.cooldown_secs) {
+        return Err("Fan cooldown must be between 5 and 30 seconds.".to_string());
+    }
+
+    let mut previous_temp = None;
+    for point in &config.points {
+        if !point.temp.is_finite() || !(30.0..=100.0).contains(&point.temp) {
+            return Err("Fan curve temperatures must be between 30°C and 100°C.".to_string());
+        }
+
+        if let Some(previous) = previous_temp {
+            if point.temp <= previous {
+                return Err("Fan curve temperatures must be unique and strictly increasing.".to_string());
+            }
+        }
+        previous_temp = Some(point.temp);
+
+        let valid_level = if config.advanced {
+            point.level == 0 || (8..=39).contains(&point.level)
+        } else {
+            (8..=39).contains(&point.level)
+        };
+        if !valid_level {
+            return Err(if config.advanced {
+                "Fan levels must be 0 or between 8 and 39.".to_string()
+            } else {
+                "Fan levels must be between 8 and 39 unless advanced mode is enabled.".to_string()
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn valid_cpu_temperature(temp: f64) -> bool {
+    temp.is_finite() && temp > 20.0 && temp <= 120.0
+}
+
+fn valid_skin_temperature(temp: f64) -> bool {
+    temp.is_finite() && temp > 0.0 && temp <= 120.0
+}
+
+fn apply_thermal_safety_override(target_level: u32, cpu_temp: f64, skin_temp: f64) -> u32 {
+    let cpu_valid = valid_cpu_temperature(cpu_temp);
+    let skin_valid = valid_skin_temperature(skin_temp);
+
+    if (cpu_valid && cpu_temp >= 95.0) || (skin_valid && skin_temp >= 56.0) {
+        target_level.max(39)
+    } else if (cpu_valid && cpu_temp >= 90.0) || (skin_valid && skin_temp >= 52.0) {
+        target_level.max(30)
+    } else {
+        target_level
+    }
+}
+
 pub struct SmartFanState {
     pub config: SmartFanConfig,
     pub temp_history: Vec<f64>,
@@ -177,56 +247,56 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
         return (0, 0.0, false, false);
     }
 
-    // Ignore invalid/glitched temperature readings (e.g. <= 20°C or > 120°C)
-    if temp <= 20.0 || temp > 120.0 {
-        let last_valid_decision = if state.temp_history.is_empty() {
+    // CPU and skin sensors are evaluated independently. A bad CPU reading must
+    // never suppress an emergency override from a valid skin-temperature sensor.
+    let cpu_valid = valid_cpu_temperature(temp);
+    let skin_valid = valid_skin_temperature(skin_temp);
+
+    let mut is_instant = false;
+    let decision_temp = if cpu_valid {
+        state.temp_history.push(temp);
+
+        let poll_size = state.config.average_poll_size.max(1) as usize;
+        while state.temp_history.len() > poll_size {
+            state.temp_history.remove(0);
+        }
+
+        let rolling_avg_temp = state.temp_history.iter().sum::<f64>()
+            / state.temp_history.len().max(1) as f64;
+        let min_lvl = if state.config.advanced { 0 } else { 8 };
+        let raw_target_level = interpolate_fan_level(temp, &state.config.points).clamp(min_lvl, 39);
+        is_instant = temp > state.config.instant_spool_temp
+            && raw_target_level > state.last_applied_level;
+
+        if is_instant {
             temp
         } else {
-            state.temp_history.iter().sum::<f64>() / state.temp_history.len() as f64
-        };
-        return (state.last_applied_level, last_valid_decision, false, false);
-    }
-
-    // Add temp to rolling queue
-    state.temp_history.push(temp);
-    
-    // Maintain rolling average size based on user configuration
-    let poll_size = state.config.average_poll_size.max(1) as usize;
-    while state.temp_history.len() > poll_size {
-        state.temp_history.remove(0);
-    }
-
-    // Calculate rolling average
-    let rolling_avg_temp = if state.temp_history.is_empty() {
-        temp
+            rolling_avg_temp
+        }
+    } else if state.temp_history.is_empty() {
+        0.0
     } else {
-        let sum: f64 = state.temp_history.iter().sum();
-        sum / state.temp_history.len() as f64
+        state.temp_history.iter().sum::<f64>() / state.temp_history.len() as f64
     };
 
-    let min_lvl = if state.config.advanced { 0 } else { 8 };
-    
-    // Interpolate raw level for instant spool-up check
-    let raw_target_level = interpolate_fan_level(temp, &state.config.points).clamp(min_lvl, 39);
-
-    // Spool up instantly only if raw temp > threshold AND it calls for a higher speed
-    let is_instant = temp > state.config.instant_spool_temp && raw_target_level > state.last_applied_level;
-
-    let decision_temp = if is_instant {
-        temp
+    let mut target_level = if cpu_valid {
+        let min_lvl = if state.config.advanced { 0 } else { 8 };
+        interpolate_fan_level(decision_temp, &state.config.points).clamp(min_lvl, 39)
     } else {
-        rolling_avg_temp
+        // Preserve a confirmed level while CPU telemetry is unavailable. If no
+        // level has ever been confirmed, choose a conservative non-zero fallback.
+        if state.has_applied {
+            state.last_applied_level
+        } else {
+            30
+        }
     };
 
-    let target_level = interpolate_fan_level(decision_temp, &state.config.points);
-    let mut target_level = target_level.clamp(min_lvl, 39);
-
-    // Safety overrides: force higher fan levels if temperatures get dangerously high
-    if temp >= 95.0 || skin_temp >= 56.0 {
-        target_level = target_level.max(39);
-    } else if temp >= 90.0 || skin_temp >= 52.0 {
-        target_level = target_level.max(30);
-    }
+    target_level = apply_thermal_safety_override(
+        target_level,
+        if cpu_valid { temp } else { f64::NAN },
+        if skin_valid { skin_temp } else { f64::NAN },
+    );
 
     let current_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -264,6 +334,41 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
 #[cfg(test)]
 mod tests {
     use super::parse_fan_mode;
+
+    use super::{apply_thermal_safety_override, validate_smart_fan_config, SmartFanConfig};
+
+    #[test]
+    fn skin_temperature_emergency_override_works_when_cpu_sensor_is_invalid() {
+        assert_eq!(apply_thermal_safety_override(14, f64::NAN, 56.0), 39);
+        assert_eq!(apply_thermal_safety_override(14, f64::NAN, 52.0), 30);
+    }
+
+    #[test]
+    fn invalid_skin_sensor_does_not_trigger_an_override() {
+        assert_eq!(apply_thermal_safety_override(14, 70.0, f64::NAN), 14);
+        assert_eq!(apply_thermal_safety_override(14, f64::NAN, f64::NAN), 14);
+    }
+
+    #[test]
+    fn validates_default_fan_curve_configuration() {
+        assert!(validate_smart_fan_config(&SmartFanConfig::default()).is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_temperatures_and_invalid_levels() {
+        let mut config = SmartFanConfig::default();
+        config.points[1].temp = config.points[0].temp;
+        assert!(validate_smart_fan_config(&config).is_err());
+
+        let mut config = SmartFanConfig::default();
+        config.points[0].level = 7;
+        assert!(validate_smart_fan_config(&config).is_err());
+
+        let mut config = SmartFanConfig::default();
+        config.advanced = true;
+        config.points[0].level = 0;
+        assert!(validate_smart_fan_config(&config).is_ok());
+    }
 
     #[test]
     fn parses_supported_named_modes() {
