@@ -808,7 +808,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
       // Commit UI state only after the backend confirms the hardware command.
       this.fanEnabled = targetEnabled;
-      this.fanLevel = targetLevel;
+      if (targetEnabled) this.fanLevel = targetLevel;
       await new Promise(resolve => setTimeout(resolve, 600));
       this.showToast(targetEnabled ? `Fan → ${this.getRpm(targetLevel)} RPM` : 'Fan → Auto', 'success');
 
