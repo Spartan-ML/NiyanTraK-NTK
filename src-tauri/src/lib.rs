@@ -168,7 +168,10 @@ fn load_config_internal(app: &tauri::AppHandle) -> AppConfig {
         ));
         config.smart_fan_config = SmartFanConfig::default();
     }
-
+    if config.smart_fan_config.enabled {
+        crate::core::logger::add_log("Smart Fan was disabled because safe CPU temperature telemetry is unavailable.");
+        config.smart_fan_config.enabled = false;
+    }
     config
 }
 
@@ -185,8 +188,9 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, mut config: AppConfig) -> Result<(), String> {
     validate_smart_fan_config(&config.smart_fan_config)?;
+    config.smart_fan_config.enabled = false;
     state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
     state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
     if let Ok(mut smart_fan) = state.smart_fan.lock() {
@@ -241,6 +245,9 @@ fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> Result<Strin
 
 #[tauri::command]
 fn set_smart_fan_config(state: tauri::State<'_, AppState>, config: SmartFanConfig) -> Result<(), String> {
+    if config.enabled {
+        return Err("Smart Auto fan curves are temporarily unavailable because safe CPU temperature telemetry is not available.".to_string());
+    }
     validate_smart_fan_config(&config)?;
     let mut smart_fan = state.smart_fan.lock().map_err(|e| e.to_string())?;
     if config.enabled != smart_fan.config.enabled {
@@ -748,31 +755,11 @@ pub fn run() {
                 smart_fan.config = config.smart_fan_config.clone();
             }
 
-            // 2. Restore CPU limits from the active profile or saved custom values.
-            println!("[Boot Config] Reapplying stored hardware settings...");
-            let cpu_result = if let Some(profile) = get_profile(&config.active_profile_name) {
-                apply_profile(profile)
-            } else {
-                let response = set_custom_limits(config.custom_tdp, config.custom_temp_limit);
-                if response.success {
-                    Ok(format!(
-                        "Custom limits restored: {}W, {}°C",
-                        config.custom_tdp, config.custom_temp_limit
-                    ))
-                } else {
-                    Err(response.message)
-                }
-            };
+            // CPU tuning is not restored: the former WinRing0 backend has been removed.
+            crate::core::logger::add_log("[Boot Config] CPU tuning is disabled pending a safe hardware backend.");
+            println!("[Boot Config] CPU tuning is disabled pending a safe hardware backend.");
 
-            match cpu_result {
-                Ok(message) => println!("[Boot Config] {}", message),
-                Err(error) => {
-                    crate::core::logger::add_log(&format!("[Boot Config] {}", error));
-                    eprintln!("[Boot Config] {}", error);
-                }
-            }
-
-            // Restore the saved fan behavior independently of the CPU profile.
+            // Restore the saved fan behavior independently of CPU tuning.
             // Smart Fan owns the hardware when enabled; otherwise restore the
             // saved manual level or return control to the HP firmware.
             if !config.smart_fan_config.enabled {

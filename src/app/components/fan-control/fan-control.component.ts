@@ -13,7 +13,7 @@ import { FanCurveService } from '../../fan-curve.service';
         <h2 class="section-title">Fan Control</h2>
         <div class="mode-segments">
           <button class="segment-btn" [class.segment-btn--active]="mode === 'hp-auto'" (click)="setMode('hp-auto')">HP Auto</button>
-          <button class="segment-btn" [class.segment-btn--active]="mode === 'smart-auto'" (click)="setMode('smart-auto')">Smart Auto</button>
+          <button class="segment-btn" [disabled]="!smartFanSupported" [class.segment-btn--active]="mode === 'smart-auto'" (click)="setMode('smart-auto')" title="Requires safe CPU temperature telemetry">Smart Auto</button>
           <button class="segment-btn" [class.segment-btn--active]="mode === 'manual'" (click)="setMode('manual')">Manual</button>
         </div>
       </div>
@@ -141,6 +141,7 @@ import { FanCurveService } from '../../fan-curve.service';
       border-radius: 8px;
       padding: 2px;
     }
+    .segment-btn:disabled { opacity: .35; cursor: not-allowed; }
     .segment-btn {
       background: none;
       border: 1px solid transparent;
@@ -281,7 +282,8 @@ import { FanCurveService } from '../../fan-curve.service';
       .readout-big { font-size: 18px !important; }
       .readout-sub { font-size: 11px !important; }
       .section-title { font-size: 11px !important; }
-      .segment-btn { font-size: 9px !important; padding: 3px 6px !important; }
+      .segment-btn:disabled { opacity: .35; cursor: not-allowed; }
+    .segment-btn { font-size: 9px !important; padding: 3px 6px !important; }
     }
 
     /* ─── ADVANCED CHECKBOX ─── */
@@ -414,6 +416,7 @@ import { FanCurveService } from '../../fan-curve.service';
   `]
 })
 export class FanControlComponent implements OnInit, OnDestroy, DoCheck {
+  @Input() smartFanSupported = false;
   @Input() mode: 'hp-auto' | 'smart-auto' | 'manual' = 'manual';
   @Input() level: number = 30;
   @Output() modeChange = new EventEmitter<'hp-auto' | 'smart-auto' | 'manual'>();
@@ -449,6 +452,7 @@ export class FanControlComponent implements OnInit, OnDestroy, DoCheck {
   }
 
   setMode(newMode: 'hp-auto' | 'smart-auto' | 'manual') {
+    if (newMode === 'smart-auto' && !this.smartFanSupported) return;
     this.mode = newMode;
     this.modeChange.emit(newMode);
   }

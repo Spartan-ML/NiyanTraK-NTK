@@ -153,6 +153,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
                 <app-fan-control
                   [mode]="fanMode"
                   [level]="fanLevel"
+                  [smartFanSupported]="smartFanSupported"
                   (modeChange)="setFanMode($event)"
                   (levelChange)="fanLevel = $event"
                   (apply)="applyFan()"
@@ -164,6 +165,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
                   <app-cpu-power-panel
                     [mode]="cpuMode"
                     [tdp]="cpuTdp"
+                    [supported]="cpuTuningSupported"
                     (tdpChange)="cpuTdp = $event; cpuMode = 'custom'; profileName = 'custom'"
                     [tempLimit]="cpuTempLimit"
                     (tempLimitChange)="cpuTempLimit = $event; cpuMode = 'custom'; profileName = 'custom'"
@@ -175,6 +177,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
               <!-- STRESS TEST DETAIL PAGE -->
               <app-stress-panel *ngIf="activePage === 'stress'"
                 [stressActive]="stressActive"
+                [supported]="stressTestingSupported"
                 [stressDuration]="stressDuration"
                 [stressTotal]="stressTotal"
                 [stressSelectedDuration]="stressSelectedDuration"
@@ -188,7 +191,7 @@ import { AboutPanelComponent } from './components/about-panel/about-panel.compon
               <app-settings-panel *ngIf="activePage === 'settings'" (showToast)="showToast($event.message, $event.type)"></app-settings-panel>
 
                <!-- FAN CURVE PANEL -->
-              <app-fan-curve-panel *ngIf="activePage === 'fancurve'" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel>
+              <app-fan-curve-panel [supported]="smartFanSupported" *ngIf="activePage === 'fancurve'" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel>
 
               <!-- ABOUT PANEL -->
               <app-about-panel *ngIf="activePage === 'about'" (showToast)="showToast($event.message, $event.type)"></app-about-panel>
@@ -342,6 +345,10 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // Profile
   profileName = '';
+
+  cpuTuningSupported: boolean = false;
+  smartFanSupported: boolean = false;
+  stressTestingSupported: boolean = false;
 
   // CPU state
   cpuTdp = 35;
@@ -743,6 +750,10 @@ export class AppComponent implements OnInit, OnDestroy {
   // ── CPU mode ──
 
   async applyCpuMode(mode: 'performance' | 'balanced' | 'silent' | 'bed') {
+    if (!this.cpuTuningSupported) {
+      this.showToast('CPU power tuning is temporarily unavailable while the vulnerable legacy driver is removed.', 'error');
+      return;
+    }
     const label = mode === 'bed' ? 'Bed Mode' : mode.toUpperCase();
     this.showToast(`Calibrating for ${label}...`, 'info');
 
@@ -763,6 +774,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async applyCustomTdp() {
+    if (!this.cpuTuningSupported) {
+      this.showToast('CPU power tuning is temporarily unavailable while the vulnerable legacy driver is removed.', 'error');
+      return;
+    }
     this.showToast('Adjusting thermal limits...', 'info');
 
     this.cpuMode = 'custom';
@@ -1086,6 +1101,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async toggleStressTest() {
+    if (!this.stressTestingSupported && !this.stressActive) {
+      this.showToast('CPU stress testing is unavailable because safe CPU temperature telemetry is not currently available.', 'error');
+      return;
+    }
     if (this.stressActive) {
       const active = await this.ryzenService.stopCpuStress();
       this.stressActive = active;

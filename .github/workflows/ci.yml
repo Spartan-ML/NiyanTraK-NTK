@@ -63,6 +63,20 @@ jobs:
       - name: Build Windows installers
         run: npm run tauri -- build
 
+      - name: Verify legacy hardware drivers are not packaged
+        shell: pwsh
+        run: |
+          $forbidden = @("WinRing0x64.sys", "WinRing0x64.dll", "inpoutx64.dll", "ryzenadj.exe", "libryzenadj.dll")
+          $found = Get-ChildItem "src-tauri" -Recurse -File | Where-Object { $forbidden -contains $_.Name }
+          if ($found) {
+            $found | ForEach-Object { Write-Error "Forbidden legacy hardware component found: $($_.FullName)" }
+            throw "Legacy vulnerable hardware components must not be present in the source or installer inputs."
+          }
+          $config = Get-Content "src-tauri/tauri.conf.json" -Raw | ConvertFrom-Json
+          if ($config.bundle.resources -contains "resources/ryzenadj-win64/*") {
+            throw "Legacy RyzenAdj resources must not be bundled."
+          }
+
       - name: Verify installer outputs
         shell: pwsh
         run: |

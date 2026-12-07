@@ -6,11 +6,11 @@
 NiyanTraK is a premium, open-source Windows hardware utility designed to customize CPU power limits and fan speeds on HP Victus, Omen, and Pavilion Gaming series laptops.
 
 > [!NOTE]
-> **AMD RYZEN PROCESSORS ONLY:** In this release, CPU power tuning and temperature telemetry query RyzenAdj registers directly. As a result, NTK is currently **AMD-exclusive**. Intel CPU support (via WMI/Hardware Monitor sensors) is planned for a future release.
+> **SECURITY NOTICE:** The legacy RyzenAdj/WinRing0 backend has been removed because it relied on a vulnerable kernel driver (CVE-2020-14979). CPU power tuning, CPU temperature telemetry, Smart Auto fan curves, and temperature-dependent stress testing are temporarily disabled until a reviewed, safer hardware-access backend is available. Manual HP fan control remains available. Do not restore or whitelist the old driver.
 
 
 > [!IMPORTANT]
-> **ADMINISTRATOR ELEVATION REQUIRED:** Because this tool writes low-level registers via `RyzenAdj` and handles direct Embedded Controller (EC) communication through a persistent PowerShell daemon (`OmenHwCtl.ps1`), **you must run NiyanTraK as Administrator** to allow hardware queries and overrides to function.
+> **ADMINISTRATOR ELEVATION REQUIRED:** NiyanTraK requires Administrator permissions for HP Embedded Controller fan-control operations through `OmenHwCtl.ps1`. CPU power tuning is currently disabled.
 
 ---
 
@@ -55,9 +55,9 @@ All diagnostic logs, thermal decisions, and RyzenAdj telemetry exports are saved
 
 ## Key Features
 
-- **Ryzen CPU Tuning**: Refine RyzenAdj CPU power thresholds (TDP limits, Temperature limits) dynamically.
-- **Smart Auto Step-Curves**: Customize stepped smart fan curves operating on discrete temperature lookup coordinates for optimal acoustics.
-- **Dual-Sensor Safety Safeguards**: Automatically forces fan speeds to Level 39 (max speed) if the CPU reaches $\ge$ 95°C or the skin temperature reaches $\ge$ 56°C. Sets speeds to at least Level 30 if CPU reaches $\ge$ 90°C or skin temperature reaches $\ge$ 52°C.
+- **Manual Fan Control**: Set HP fan levels through the supported OmenHwCtl Embedded Controller interface.
+- **CPU Power Tuning & Telemetry**: Temporarily disabled while the vulnerable WinRing0 dependency is removed and a safer backend is evaluated.
+- **Smart Auto Fan Curves & Stress Testing**: Temporarily disabled because both depend on trustworthy CPU temperature telemetry and automatic thermal safeguards.
 - **Persistent PowerShell Daemon**: Low-latency Embedded Controller writes bypass startup overheads (<20ms delay).
 - **First-Boot Verification**: Automatic Windows Registry queries check BIOS compatibility.
 

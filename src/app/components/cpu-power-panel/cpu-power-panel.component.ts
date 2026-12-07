@@ -8,9 +8,10 @@ import { FormsModule } from '@angular/forms';
   imports: [CommonModule, FormsModule],
   template: `
     <div class="card">
+      <div *ngIf="!supported" class="feature-notice">CPU power controls and live temperature telemetry are temporarily disabled while the vulnerable legacy driver is removed.</div>
       <div class="card-header" style="display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 4px;">
         <h2 class="section-title" style="margin: 0;">CPU Power & Limits</h2>
-        <button class="apply-btn-inline" (click)="apply.emit()">Apply</button>
+        <button class="apply-btn-inline" [disabled]="!supported" (click)="apply.emit()">Apply</button>
       </div>
       <div class="tdp-section">
         <div class="tdp-display-row">
@@ -21,7 +22,7 @@ import { FormsModule } from '@angular/forms';
           <span class="tdp-value">{{ tdp }}W</span>
         </div>
         <input type="range" class="range-slider" id="tdp-slider"
-          min="8" max="55" step="1"
+          min="8" max="55" step="1" [disabled]="!supported"
           [(ngModel)]="tdp"
           (ngModelChange)="onTdpChange($event)"
           [ngStyle]="{'--fill-pct': tdpSliderFill}"/>
@@ -39,7 +40,7 @@ import { FormsModule } from '@angular/forms';
           <span class="tdp-value">{{ tempLimit }}°C</span>
         </div>
         <input type="range" class="range-slider" id="temp-slider"
-          min="50" max="95" step="1"
+          min="50" max="95" step="1" [disabled]="!supported"
           [(ngModel)]="tempLimit"
           (ngModelChange)="onTempLimitChange($event)"
           [ngStyle]="{'--fill-pct': tempSliderFill}"/>
@@ -51,6 +52,8 @@ import { FormsModule } from '@angular/forms';
   `,
   styles: [`
     /* ─── CARD (Frosted Glass via brightness+saturate + ::before sheen) ─── */
+    .feature-notice { padding: 9px 10px; border: 1px solid rgba(245,158,11,.28); border-radius: 8px; background: rgba(245,158,11,.08); color: #fbbf24; font-size: 11px; line-height: 1.45; }
+    .apply-btn-inline:disabled { opacity: .4; cursor: not-allowed; }
     .card {
       position: relative;
       z-index: 1;
@@ -178,6 +181,7 @@ import { FormsModule } from '@angular/forms';
   `]
 })
 export class CPUPowerPanelComponent {
+  @Input() supported = false;
   @Input() mode: string = 'bed';
   @Input() tdp: number = 35;
   @Input() tempLimit: number = 90;

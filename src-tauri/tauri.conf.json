@@ -30,7 +30,6 @@
     "active": true,
     "targets": "all",
     "resources": [
-      "resources/ryzenadj-win64/*",
       "resources/OmenHwCtl.ps1"
     ],
     "icon": [
