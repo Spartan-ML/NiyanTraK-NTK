@@ -345,7 +345,7 @@ mod pawnio {
             "dgpu_skin_value": dgpu_value,
             "cpu_name": super::get_cpu_brand_name(),
             "dgpu_brand": super::get_dgpu_brand(),
-            "pawnio_version": "0.2.12",
+            "ryzen_smu_module_version": "0.2.12",
             "ryzen_smu_version": smu_version,
             "cpu_code_name": code,
             "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33),
