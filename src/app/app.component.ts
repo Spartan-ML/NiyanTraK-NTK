@@ -797,24 +797,31 @@ export class AppComponent implements OnInit, OnDestroy {
     return Math.round((this.getRpm(level) / 5700) * 100);
   }
 
-  async applyFan() {
-    this.showToast(this.fanEnabled ? 'Calibrating fan velocity...' : 'Reverting fan to system control...', 'info');
+  async applyFan(targetEnabled: boolean = this.fanEnabled, targetLevel: number = this.fanLevel): Promise<boolean> {
+    this.showToast(targetEnabled ? 'Calibrating fan velocity...' : 'Reverting fan to system control...', 'info');
 
-    let level: string;
-    if (this.fanEnabled) {
-      const padded = String(this.fanLevel).padStart(2, '0');
-      level = `${padded}:${padded}`;
-    } else {
-      level = '0:0';
-    }
+    const padded = String(targetEnabled ? targetLevel : 0).padStart(2, '0');
+    const level = `${padded}:${padded}`;
     try {
       const res = await invoke<string>('set_fan_mode', { mode: level });
       console.log(`[Fan] ${res}`);
+
+      // Commit UI state only after the backend confirms the hardware command.
+      this.fanEnabled = targetEnabled;
+      this.fanLevel = targetLevel;
       await new Promise(resolve => setTimeout(resolve, 600));
-      this.showToast(this.fanEnabled ? `Fan → ${this.getRpm(this.fanLevel)} RPM` : 'Fan → Auto', 'success');
-      await this.saveActiveProfileConfig();
+      this.showToast(targetEnabled ? `Fan → ${this.getRpm(targetLevel)} RPM` : 'Fan → Auto', 'success');
+
+      try {
+        await this.saveActiveProfileConfig();
+      } catch (error) {
+        console.error('[Fan] Hardware change succeeded, but profile persistence failed:', error);
+        this.showToast('Fan changed, but the active profile could not be saved.', 'error');
+      }
+      return true;
     } catch (err) {
       this.showToast(`Failed to set fan: ${err}`, 'error');
+      return false;
     }
   }
 
@@ -826,18 +833,35 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async setFanMode(mode: 'hp-auto' | 'smart-auto' | 'manual') {
-    if (mode === 'hp-auto') {
-      this.fanEnabled = false;
+    const previousSmartFanEnabled = this.fanCurveService.config.enabled;
+
+    if (mode === 'smart-auto') {
+      try {
+        await this.fanCurveService.setEnabled(true);
+        this.fanEnabled = true;
+        await this.saveActiveProfileConfig();
+      } catch (error) {
+        this.showToast(`Failed to enable smart fan control: ${error}`, 'error');
+      }
+      return;
+    }
+
+    try {
+      // Disable the curve before issuing a manual/BIOS-auto command.
       await this.fanCurveService.setEnabled(false);
-      await this.applyFan();
-    } else if (mode === 'smart-auto') {
-      this.fanEnabled = true;
-      await this.fanCurveService.setEnabled(true);
-      await this.saveActiveProfileConfig();
-    } else if (mode === 'manual') {
-      this.fanEnabled = true;
-      await this.fanCurveService.setEnabled(false);
-      await this.applyFan();
+      const targetEnabled = mode === 'manual';
+      const applied = await this.applyFan(targetEnabled, this.fanLevel);
+      if (!applied) {
+        // Restore the previous control mode if the hardware command failed.
+        await this.fanCurveService.setEnabled(previousSmartFanEnabled);
+      }
+    } catch (error) {
+      try {
+        await this.fanCurveService.setEnabled(previousSmartFanEnabled);
+      } catch (restoreError) {
+        console.error('[Fan] Failed to restore previous smart fan configuration:', restoreError);
+      }
+      this.showToast(`Failed to change fan mode: ${error}`, 'error');
     }
   }
 
