@@ -83,24 +83,93 @@ fn get_config_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String>
     Ok(app_dir.join("app_config.toml"))
 }
 
+fn preserve_invalid_config(path: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let backup_path = path.with_file_name(format!("app_config.toml.invalid-{}", timestamp));
+
+    std::fs::copy(path, &backup_path).map_err(|error| {
+        format!(
+            "Failed to preserve invalid configuration at {}: {}",
+            path.display(),
+            error
+        )
+    })?;
+
+    Ok(backup_path)
+}
+
 fn load_config_internal(app: &tauri::AppHandle) -> AppConfig {
-    if let Ok(path) = get_config_path(app) {
-        if path.exists() {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok(mut config) = toml::from_str::<AppConfig>(&content) {
-                    if let Err(error) = validate_smart_fan_config(&config.smart_fan_config) {
-                        crate::core::logger::add_log(&format!(
-                            "Invalid saved fan curve configuration; using safe defaults: {}",
-                            error
-                        ));
-                        config.smart_fan_config = SmartFanConfig::default();
-                    }
-                    return config;
+    let path = match get_config_path(app) {
+        Ok(path) => path,
+        Err(error) => {
+            crate::core::logger::add_log(&format!(
+                "Failed to locate application configuration; using safe defaults: {}",
+                error
+            ));
+            return AppConfig::default();
+        }
+    };
+
+    if !path.exists() {
+        return AppConfig::default();
+    }
+
+    let content = match std::fs::read_to_string(&path) {
+        Ok(content) => content,
+        Err(error) => {
+            let message = format!(
+                "Failed to read application configuration at {}: {}",
+                path.display(),
+                error
+            );
+            crate::core::logger::add_log(&message);
+            eprintln!("[Config] {}", message);
+            return AppConfig::default();
+        }
+    };
+
+    let mut config = match toml::from_str::<AppConfig>(&content) {
+        Ok(config) => config,
+        Err(error) => {
+            let message = format!(
+                "Invalid TOML in application configuration at {}: {}",
+                path.display(),
+                error
+            );
+            crate::core::logger::add_log(&message);
+            eprintln!("[Config] {}", message);
+
+            match preserve_invalid_config(&path) {
+                Ok(backup_path) => {
+                    let preserved = format!(
+                        "Invalid configuration preserved at {}. Using safe defaults.",
+                        backup_path.display()
+                    );
+                    crate::core::logger::add_log(&preserved);
+                    eprintln!("[Config] {}", preserved);
+                }
+                Err(preserve_error) => {
+                    crate::core::logger::add_log(&preserve_error);
+                    eprintln!("[Config] {}", preserve_error);
                 }
             }
+
+            return AppConfig::default();
         }
+    };
+
+    if let Err(error) = validate_smart_fan_config(&config.smart_fan_config) {
+        crate::core::logger::add_log(&format!(
+            "Invalid saved fan curve configuration; using safe fan-curve defaults: {}",
+            error
+        ));
+        config.smart_fan_config = SmartFanConfig::default();
     }
-    AppConfig::default()
+
+    config
 }
 
 fn save_config_internal(app: &tauri::AppHandle, config: &AppConfig) -> Result<(), String> {
