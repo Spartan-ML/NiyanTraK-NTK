@@ -39,7 +39,7 @@ impl PsSession {
         })?;
 
         // Write the command, redirect stderr to stdout, and write the sentinel marker
-        writeln!(stdin, "{} 2>&1; Write-Output \"__PS_CMD_DONE__\"", cmd)?;
+        writeln!(stdin, "{} 6>&1 2>&1; Write-Output \"__PS_CMD_DONE__\"", cmd)?;
         stdin.flush()?;
 
         let mut output = String::new();
