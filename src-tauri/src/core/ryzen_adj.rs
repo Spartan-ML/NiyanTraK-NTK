@@ -133,7 +133,7 @@ mod pawnio {
 
             let path = wide(r"\\?\GLOBALROOT\Device\PawnIO");
             let handle = unsafe {
-                CreateFileW(path.as_ptr(), 0xC000_0000, 3, ptr::null_mut(), 3, 0x80, ptr::null_mut())
+                CreateFileW(path.as_ptr(), 0x3, 3, ptr::null_mut(), 3, 0x80, ptr::null_mut())
             };
             if handle.is_null() || handle == INVALID_HANDLE_VALUE {
                 return Err(win_error("PawnIO is not installed or its signed driver is not running. Install the official signed edition from https://pawnio.eu"));

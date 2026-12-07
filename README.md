@@ -32,7 +32,7 @@ The utility has been successfully tested on the following laptop models:
 - **HP Pavilion Gaming** (AMD Ryzen 5 5600H)
 - **HP Victus 15 / 16** (AMD Ryzen 5 8645HS)
 
-*Note: While designed for HP laptops, other systems can override safety block limits at their own risk using the "Disable Safety Limits" toggle in the interface.*
+*The listed models were tested with earlier hardware-backend versions. The PawnIO replacement still requires fresh validation on each model/BIOS combination before it can be considered verified.*
 
 ---
 
