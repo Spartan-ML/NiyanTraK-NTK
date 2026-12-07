@@ -340,14 +340,15 @@ mod pawnio {
         let (stapm, fast, slow, tctl, skin) = match code {
             2 | 6 | 7 | 15 => (0x1A, 0x1B, 0x1C, 0x1F, None),
             1 | 13 | 22 => (0x14, 0x15, 0x16, 0x19, Some(0x38)),
-            10 | 12 | 23 | 24 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
+            10 | 12 | 23 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
+            24 => (0x14, 0x15, 0x16, 0x19, None),
             31 | 32 | 33 | 34 => (0x14, 0x15, 0x16, 0x19, None),
             28 => (0x4F, 0x3E, 0x5F, 0x3F, None),
             _ => return Err(format!("CPU code name {code} is not supported for power tuning.")),
         };
         let power = watts * 1_000;
         if let Err(error) = io.send_mp1(stapm, power) {
-            if matches!(code, 1 | 2 | 6 | 7 | 13 | 15 | 22 | 28) {
+            if matches!(code, 2 | 6 | 7 | 15 | 28) {
                 return Err(format!("STAPM command failed: {error}"));
             }
             io.send_psmu(0x31, power).map_err(|fallback| {
