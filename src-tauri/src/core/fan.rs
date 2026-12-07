@@ -283,8 +283,13 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
         let min_lvl = if state.config.advanced { 0 } else { 8 };
         interpolate_fan_level(decision_temp, &state.config.points).clamp(min_lvl, 39)
     } else {
-        // Preserve the last curve decision until CPU telemetry recovers.
-        state.last_applied_level
+        // Preserve a confirmed level while CPU telemetry is unavailable. If no
+        // level has ever been confirmed, choose a conservative non-zero fallback.
+        if state.has_applied {
+            state.last_applied_level
+        } else {
+            30
+        }
     };
 
     target_level = apply_thermal_safety_override(
