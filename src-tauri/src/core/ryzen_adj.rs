@@ -517,8 +517,12 @@ fn get_cpu_status_unlocked() -> RyzenAdjResponse {
             let stdout = String::from_utf8_lossy(&o.stdout);
             let stderr = String::from_utf8_lossy(&o.stderr);
 
-            if !o.status.success() || stdout.contains("Unable to get") || stdout.contains("Unable to init") {
-                let status_code = o.status.code().unwrap_or(-1);
+            let status_code = o.status.code().unwrap_or(-1);
+            let info_post_write_crash = status_code == -1073741819 || status_code as u32 == 0xC0000005;
+            if (!o.status.success() && !info_post_write_crash)
+                || stdout.contains("Unable to get")
+                || stdout.contains("Unable to init") {
+
                 let msg = if sys_missing {
                     "Unable to get CPU access: WinRing0x64.sys is missing from the application directory. It may have been quarantined by your antivirus. Please restore it and add a security exclusion."
                 } else if status_code == -1073741819 || status_code as u32 == 0xC0000005 {
