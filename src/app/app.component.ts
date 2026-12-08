@@ -91,7 +91,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
     .app-shell{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;overflow:hidden;background:var(--ntk-color-canvas);color:var(--ntk-color-text-primary);font-family:var(--ntk-font-sans);font-size:var(--ntk-text-sm)}
     .main-container{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
     .main-frame-body{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ntk-color-canvas)}
-    .viewport{flex:1;min-height:0;overflow:auto;padding:var(--ntk-space-8);scrollbar-gutter:stable}
+    .viewport{flex:1;min-height:0;min-width:0;overflow:auto;padding:var(--ntk-space-8);scrollbar-gutter:stable;container-type:inline-size;container-name:app-viewport}
     .page-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--ntk-space-4);margin:0 auto var(--ntk-space-8);max-width:1500px}
     .eyebrow{margin:0 0 var(--ntk-space-2);color:var(--ntk-color-accent-hover);font-size:10px;font-weight:700;letter-spacing:.14em}
     .page-heading h1{margin:0;color:var(--ntk-color-text-primary);font-size:clamp(24px,3vw,32px);font-weight:650;letter-spacing:-.04em;line-height:1.15}
@@ -114,7 +114,8 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
     .toast{display:flex;align-items:center;gap:10px;max-width:min(440px,calc(100vw - 32px));padding:11px 14px;border:1px solid var(--ntk-color-border-strong);border-radius:var(--ntk-radius-md);background:var(--ntk-color-surface-raised);color:var(--ntk-color-text-primary);box-shadow:var(--ntk-shadow-raised);font-size:var(--ntk-text-xs)}
     .toast-indicator{width:7px;height:7px;flex:0 0 auto;border-radius:50%;background:var(--ntk-color-info)}
     .toast--success .toast-indicator{background:var(--ntk-color-success)}.toast--error .toast-indicator{background:var(--ntk-color-danger)}
-    @media(max-width:1050px){.overview-controls{grid-template-columns:minmax(0,1fr)}}
+    @container app-viewport (max-width:850px){.overview-controls{grid-template-columns:minmax(0,1fr)}}
+    @container app-viewport (max-width:640px){.page-heading{align-items:flex-start;flex-direction:column}.section-heading{align-items:flex-start;flex-direction:column}.page-heading-status{max-width:100%;white-space:normal}}
     @media(max-width:720px){.viewport{padding:var(--ntk-space-4)}.page-heading{align-items:flex-start;flex-direction:column;margin-bottom:var(--ntk-space-6)}.section-heading{align-items:flex-start;flex-direction:column}.overview-section{margin-bottom:var(--ntk-space-6)}}
   `],})
 export class AppComponent implements OnInit, OnDestroy {
@@ -144,6 +145,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // Profile
   profileName = '';
+  profileAppliedThisSession = false;
 
   cpuTuningSupported: boolean = false;
   smartFanSupported: boolean = false;
@@ -213,6 +215,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   get statusPillText(): string {
+    if (!this.profileAppliedThisSession) return 'Firmware controlled · no tuning applied';
     const label = this.cpuMode === 'bed' ? 'Bed Mode' : this.cpuMode.toUpperCase();
     const temp = this.cpuLimits?.tctl_value ? `${Math.round(this.cpuLimits.tctl_value)}°C` : '--°C';
     return `${label} · ${this.cpuTdp}W · ${temp}`;
@@ -220,9 +223,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   get activeProfileLabel(): string {
     const p = this.profiles.find(item => item.name === this.profileName);
-    if (p) return p.label;
-    if (this.profileName === 'custom') return 'Custom';
-    return 'Manual';
+    const label = p?.label || (this.profileName === 'custom' ? 'Custom' : 'Manual');
+    return this.profileAppliedThisSession ? label : `Saved: ${label}`;
   }
 
   get stressPercent(): number {
@@ -420,7 +422,8 @@ export class AppComponent implements OnInit, OnDestroy {
         this.cpuTdp = config.customTdp ?? 35;
         this.cpuTempLimit = config.customTempLimit ?? 80;
         this.fanLevel = config.fanLevel ?? 30;
-        this.fanEnabled = config.fanEnabled ?? false;
+        // Startup is monitor-first: saved fan preferences are not applied to hardware.
+        this.fanEnabled = false;
         
         // Find if this is a standard profile to align the cpuMode
         const p = this.profiles.find(item => item.name === this.profileName);
@@ -571,6 +574,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const res = await this.ryzenService.setMode(mode);
     if (res.success) {
       await new Promise(resolve => setTimeout(resolve, 600));
+      this.profileAppliedThisSession = true;
       this.showToast(`CPU Mode → ${label}`, 'success');
       this.pollCpuStatus();
       await this.saveActiveProfileConfig();
@@ -594,6 +598,7 @@ export class AppComponent implements OnInit, OnDestroy {
     const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
     if (res.success) {
       await new Promise(resolve => setTimeout(resolve, 600));
+      this.profileAppliedThisSession = true;
       this.showToast(`Limits set: TDP ${this.cpuTdp}W · Temp ${this.cpuTempLimit}°C`, 'success');
       this.pollCpuStatus();
       await this.saveActiveProfileConfig();
@@ -845,6 +850,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if (profileName === 'custom') {
       this.profileName = 'custom';
       this.cpuMode = 'custom';
+      this.profileAppliedThisSession = false;
       this.showToast('Custom TDP ready — adjust and apply.', 'info');
       await this.saveActiveProfileConfig();
       return;
@@ -872,6 +878,7 @@ export class AppComponent implements OnInit, OnDestroy {
       
       const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
       if (res.success) {
+        this.profileAppliedThisSession = true;
         this.showToast(`Profile '${p.label}' applied (TDP: ${this.cpuTdp}W, Temp: ${this.cpuTempLimit}°C)`, 'success');
       } else {
         this.showToast(res.message || 'Failed to apply profile TDP.', 'error');
