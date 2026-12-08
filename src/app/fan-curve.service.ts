@@ -64,7 +64,9 @@ export class FanCurveService {
         smartFanConfig: nextConfig
       };
       await invoke('save_app_config', { config: mergedConfig });
-      // Keep the in-memory copy aligned with persisted backend state.
+      // Applying the curve is an explicit user action; saving unrelated app
+      // settings must never silently enable Smart Auto.
+      await this.ryzenService.setSmartFanConfig(nextConfig);
       this.config = nextConfig;
     } catch (e) {
       console.error('[FanCurveService] Failed to save/sync config:', e);
@@ -79,14 +81,11 @@ export class FanCurveService {
   async syncWithBackend(): Promise<void> {
     try {
       await this.loadFromStorage();
-      const status = await this.ryzenService.getStatus();
-      if (!status.success || !status.data?.telemetry_available) {
-        this.config = { ...this.config, enabled: false };
-        return;
-      }
-      await this.ryzenService.setSmartFanConfig(this.config);
+      // Restore the curve definition for display/editing only. Hardware control
+      // remains with firmware until the user explicitly applies Smart Auto.
+      this.config = { ...this.config, enabled: false };
     } catch (e) {
-      console.error('[FanCurveService] Failed to sync config with backend:', e);
+      console.error('[FanCurveService] Failed to load saved fan curve:', e);
     }
   }
 

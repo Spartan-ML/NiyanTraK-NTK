@@ -185,15 +185,10 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 
 #[tauri::command]
 fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
-    validate_smart_fan_config(&config.smart_fan_config)?;
-    if config.smart_fan_config.enabled {
-        require_cpu_telemetry()?;
-    }
     state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
     state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
-    if let Ok(mut smart_fan) = state.smart_fan.lock() {
-        smart_fan.config = config.smart_fan_config.clone();
-    }
+    // Smart Fan hardware state is changed only through set_smart_fan_config.
+    // App-config writes must not reactivate a saved fan curve implicitly.
     save_config_internal(&app, &config)
 }
 
