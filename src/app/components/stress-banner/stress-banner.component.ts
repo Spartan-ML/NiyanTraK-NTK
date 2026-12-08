@@ -18,33 +18,19 @@ import { CommonModule } from '@angular/common';
     </div>
   `,
   styles: [`
-    /* ─── STRESS BANNER ─── */
-    .stress-banner {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-      padding: 0 110px 0 16px;
-      background: #171717;
-      border: none;
-      border-radius: 10px;
-      margin: 0 59px 0 16px;
-      flex-shrink: 0;
-      height: 0;
-      overflow: hidden;
-      opacity: 0;
-      transition: height 280ms cubic-bezier(0.4,0,0.2,1), opacity 200ms ease, margin 280ms cubic-bezier(0.4,0,0.2,1);
-    }
-    .stress-banner--active { height: 38px; opacity: 1; margin: 16px 59px 0 16px; border: 1px solid #242424; }
-    .stress-bar-track { flex: 1; height: 4px; background: #1e1e1e; border-radius: 9999px; overflow: hidden; }
-    .stress-bar-fill { height: 100%; background: #3b82f6; border-radius: 9999px; transition: width 1s linear; }
-    .stress-timer { font-size: 10px; color: #666; font-variant-numeric: tabular-nums; }
-    .stress-stop-btn {
-      padding: 3px 10px; background: #2a1a1a; border: 1px solid #3a1a1a;
-      border-radius: 6px; color: #ef4444; font-size: 10px;
-      transition: background 150ms;
-    }
-    .stress-stop-btn:hover { background: #3b1e1e; }
-  `]
+    :host{display:block;min-width:0}
+    .stress-banner{display:flex;align-items:center;gap:14px;min-width:0;height:0;margin:0 16px;padding:0 16px;overflow:hidden;border:1px solid transparent;border-radius:var(--ntk-radius-md);background:var(--ntk-color-surface);opacity:0;transition:height var(--ntk-duration-slow) var(--ntk-ease-standard),opacity var(--ntk-duration-normal),margin var(--ntk-duration-slow) var(--ntk-ease-standard)}
+    .stress-banner--active{height:52px;margin:12px 16px 0;padding:0 16px;border-color:rgb(239 68 68 / 24%);background:var(--ntk-color-surface-raised);opacity:1}
+    .stress-banner svg{flex:0 0 auto}
+    .stress-bar-track{flex:1;min-width:24px;height:6px;overflow:hidden;border-radius:var(--ntk-radius-pill);background:var(--ntk-color-border-strong)}
+    .stress-bar-fill{height:100%;border-radius:inherit;background:var(--ntk-color-accent);transition:width 1s linear}
+    .stress-timer{min-width:42px;color:var(--ntk-color-text-primary);font-family:var(--ntk-font-mono);font-size:var(--ntk-text-xs);font-weight:650;text-align:right;font-variant-numeric:tabular-nums}
+    .stress-stop-btn{min-height:32px;padding:0 12px;border:1px solid rgb(239 68 68 / 30%);border-radius:var(--ntk-radius-sm);background:var(--ntk-color-danger-soft);color:var(--ntk-color-danger);font-size:var(--ntk-text-xs);font-weight:650;cursor:pointer;transition:background var(--ntk-duration-fast),border-color var(--ntk-duration-fast)}
+    .stress-stop-btn:hover{border-color:var(--ntk-color-danger);background:rgb(239 68 68 / 18%)}
+    .stress-banner button:focus-visible{outline:2px solid var(--ntk-color-focus);outline-offset:3px}
+    @media(max-width:560px){.stress-banner,.stress-banner--active{margin-left:10px;margin-right:10px}.stress-banner--active{gap:9px;padding:0 10px}.stress-stop-btn{padding:0 9px}}
+    @media(prefers-reduced-motion:reduce){.stress-banner,.stress-banner *{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+`]
 })
 export class StressBannerComponent {
   @Input() active: boolean = false;

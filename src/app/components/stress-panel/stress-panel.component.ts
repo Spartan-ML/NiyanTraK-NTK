@@ -8,8 +8,8 @@ import { CommonModule } from '@angular/common';
   template: `
     <div class="page-stress">
       <div class="page-title-row">
-        <h2 class="section-title">Synthetic CPU Stress</h2>
-        <span class="page-sub">FPU workload on all logical cores</span>
+        <h2 class="section-title">CPU stress test</h2>
+        <span class="page-sub">Controlled FPU workload across logical processors</span>
       </div>
 
       <div *ngIf="!supported" class="feature-notice">Stress testing requires the signed PawnIO driver and supported live CPU temperature telemetry.</div>
@@ -41,80 +41,53 @@ import { CommonModule } from '@angular/common';
 
       <div class="card thread-grid-card">
         <div class="thread-header">
-          <span class="field-label">Core Burn Allocator</span>
-          <span *ngIf="stressActive" class="thread-badge">● ACTIVE ({{ stressDuration }}s)</span>
+          <span class="field-label">Logical processor targets</span>
+          <span *ngIf="stressActive" class="thread-badge">● RUNNING</span>
         </div>
         <div class="thread-grid">
           <div *ngFor="let c of threadCores" class="thread-cell" [class.thread-cell--active]="stressActive">
             <span class="thread-id">T{{ c }}</span>
-            <span class="thread-pct" [class.thread-pct--on]="stressActive">{{ stressActive ? '100%' : '0%' }}</span>
+            <span class="thread-pct" [class.thread-pct--on]="stressActive">{{ stressActive ? 'Targeted' : 'Ready' }}</span>
           </div>
         </div>
       </div>
     </div>
   `,
   styles: [`
-    /* ─── STRESS PAGE ─── */
-    .page-stress { display: flex; flex-direction: column; gap: 14px; }
-    .feature-notice { padding: 10px 12px; border: 1px solid rgba(245,158,11,.28); border-radius: 8px; background: rgba(245,158,11,.08); color: #fbbf24; font-size: 11px; line-height: 1.5; }
-    .seg-btn:disabled { opacity: .35; cursor: not-allowed; }
-    .page-title-row { display: flex; flex-direction: column; gap: 3px; }
-    .page-sub { font-size: 10px; color: #888; }
-    .stress-config-card { gap: 14px; }
-    .stress-row { display: flex; flex-direction: column; gap: 6px; }
-    .field-label { font-size: 10px; font-weight: 500; color: #888; text-transform: uppercase; letter-spacing: 0.06em; }
-    .seg-control { display: flex; gap: 3px; background: #111; border: 1px solid #222; border-radius: 8px; padding: 2px; }
-    .seg-btn {
-      flex: 1; padding: 5px 0;
-      background: transparent; border: 1px solid transparent;
-      border-radius: 6px; color: #888; font-size: 11px; font-weight: 500;
-      text-align: center; transition: background 150ms, color 150ms, border-color 150ms;
-    }
-    .seg-btn:hover { color: #fff; }
-    .seg-btn--active { background: #1a2a3a; border-color: #2a4a6a; color: #3b82f6; }
-
-    /* ─── CARD ─── */
-    .card {
-      background: #171717;
-      border: 1px solid #242424;
-      border-radius: 14px;
-      padding: 16px;
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-    .section-title { font-size: 13px; font-weight: 600; color: #fff; letter-spacing: 0.02em; }
-
-    /* ─── APPLY BUTTON ─── */
-    .apply-btn {
-      width: 100%; height: 34px;
-      background: #1a2a3a; border: 1px solid #2a4a6a;
-      border-radius: 8px; color: #3b82f6;
-      font-size: 12px; font-weight: 500;
-      transition: background 150ms;
-      display: flex; align-items: center; justify-content: center;
-      margin-top: auto;
-    }
-    .apply-btn:hover:not(:disabled) { background: #1e3040; }
-    .apply-btn:disabled { opacity: 0.35; cursor: not-allowed; }
-    .apply-btn--stop { background: #2a1a1a; border-color: #3a1a1a; color: #ef4444; }
-    .apply-btn--stop:hover:not(:disabled) { background: #3b1e1e; }
-
-    /* Thread grid card */
-    .thread-grid-card { gap: 10px; }
-    .thread-header { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #222; padding-bottom: 8px; }
-    .thread-badge { font-size: 11.5px; color: #ef4444; font-weight: 500; }
-    .thread-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-    .thread-cell {
-      background: #1a1a1a; border: 1px solid #222; border-radius: 8px;
-      padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 3px;
-      transition: background 300ms, border-color 300ms;
-    }
-    .thread-cell--active { background: #1a0f0f; border-color: #3a1a1a; }
-    .thread-id { font-size: 11px; color: #888; font-weight: 600; }
-    .thread-pct { font-size: 11.5px; color: #888; }
-    .thread-pct--on { color: #ef4444; font-weight: 600; }
-  `]
+    :host{display:block;min-width:0;color:var(--ntk-color-text-primary)}
+    .page-stress{display:flex;flex-direction:column;gap:var(--ntk-space-5);min-width:0}
+    .page-title-row{display:flex;flex-direction:column;gap:6px}
+    .section-title{margin:0;color:var(--ntk-color-text-primary);font-size:var(--ntk-text-2xl);font-weight:650;letter-spacing:-.035em}
+    .page-sub{color:var(--ntk-color-text-secondary);font-size:var(--ntk-text-sm);line-height:1.5}
+    .feature-notice{padding:14px 16px;border:1px solid rgb(245 158 11 / 25%);border-radius:var(--ntk-radius-md);background:var(--ntk-color-warning-soft);color:var(--ntk-color-warning);font-size:var(--ntk-text-sm);line-height:1.55}
+    .card{display:flex;flex-direction:column;gap:var(--ntk-space-4);min-width:0;padding:clamp(16px,2vw,22px);border:1px solid var(--ntk-color-border);border-radius:var(--ntk-radius-lg);background:var(--ntk-color-surface);box-shadow:var(--ntk-shadow-surface)}
+    .stress-config-card{gap:var(--ntk-space-5)}
+    .stress-row{display:flex;flex-direction:column;gap:10px}
+    .field-label{color:var(--ntk-color-text-secondary);font-size:var(--ntk-text-xs);font-weight:700;text-transform:uppercase;letter-spacing:.07em}
+    .seg-control{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;padding:4px;border:1px solid var(--ntk-color-border);border-radius:var(--ntk-radius-md);background:var(--ntk-color-surface-inset)}
+    .stress-row:nth-child(2) .seg-control{grid-template-columns:repeat(4,minmax(0,1fr))}
+    .seg-btn{min-width:0;min-height:40px;padding:7px 10px;border:1px solid transparent;border-radius:var(--ntk-radius-sm);background:transparent;color:var(--ntk-color-text-secondary);font-size:var(--ntk-text-sm);font-weight:550;text-align:center;cursor:pointer;transition:background var(--ntk-duration-fast),border-color var(--ntk-duration-fast),color var(--ntk-duration-fast)}
+    .seg-btn:hover:not(:disabled){background:var(--ntk-color-surface-raised);color:var(--ntk-color-text-primary)}
+    .seg-btn--active{border-color:rgb(59 130 246 / 28%);background:var(--ntk-color-accent-soft);color:var(--ntk-color-accent-hover);font-weight:650}
+    .seg-btn:disabled{opacity:.4;cursor:not--allowed}
+    .apply-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin-top:2px;padding:0 18px;border:1px solid rgb(59 130 246 / 35%);border-radius:var(--ntk-radius-md);background:var(--ntk-color-accent);color:#fff;font-size:var(--ntk-text-sm);font-weight:650;cursor:pointer;transition:filter var(--ntk-duration-fast),background var(--ntk-duration-fast),border-color var(--ntk-duration-fast)}
+    .apply-btn:hover:not(:disabled){filter:brightness(1.1)}
+    .apply-btn:disabled{opacity:.4;cursor:not-allowed}
+    .apply-btn--stop{border-color:rgb(239 68 68 / 35%);background:var(--ntk-color-danger-soft);color:var(--ntk-color-danger)}
+    .apply-btn--stop:hover:not(:disabled){background:rgb(239 68 68 / 18%);filter:none}
+    .thread-grid-card{gap:var(--ntk-space-4)}
+    .thread-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:var(--ntk-space-3);border-bottom:1px solid var(--ntk-color-border)}
+    .thread-badge{display:inline-flex;align-items:center;gap:7px;padding:5px 9px;border:1px solid rgb(34 197 94 / 24%);border-radius:var(--ntk-radius-pill);background:var(--ntk-color-success-soft);color:var(--ntk-color-success);font-size:var(--ntk-text-xs);font-weight:700;letter-spacing:.035em}
+    .thread-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:var(--ntk-space-2)}
+    .thread-cell{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;min-width:0;padding:11px 12px;border:1px solid var(--ntk-color-border);border-radius:var(--ntk-radius-md);background:var(--ntk-color-surface-inset);transition:border-color var(--ntk-duration-fast),background var(--ntk-duration-fast)}
+    .thread-cell--active{border-color:rgb(59 130 246 / 30%);background:var(--ntk-color-accent-soft)}
+    .thread-id{color:var(--ntk-color-text-secondary);font-family:var(--ntk-font-mono);font-size:var(--ntk-text-xs);font-weight:650}
+    .thread-pct{color:var(--ntk-color-text-muted);font-size:10px;font-weight:600}
+    .thread-pct--on{color:var(--ntk-color-accent-hover)}
+    .page-stress button:focus-visible{outline:2px solid var(--ntk-color-focus);outline-offset:3px}
+    @media(max-width:560px){.page-stress{gap:var(--ntk-space-4)}.section-title{font-size:var(--ntk-text-xl)}.seg-control{grid-template-columns:repeat(3,minmax(0,1fr))}.stress-row:nth-child(2) .seg-control{grid-template-columns:repeat(2,minmax(0,1fr))}.seg-btn{min-height:42px}.thread-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.card{padding:14px}}
+    @media(prefers-reduced-motion:reduce){.page-stress *{transition-duration:.01ms!important;animation-duration:.01ms!important;animation-iteration-count:1!important}}
+`]
 })
 export class StressPanelComponent implements OnInit {
   @Input() supported = false;
