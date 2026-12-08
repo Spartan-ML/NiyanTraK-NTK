@@ -186,14 +186,10 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 #[tauri::command]
 fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
     validate_smart_fan_config(&config.smart_fan_config)?;
-    if config.smart_fan_config.enabled {
-        require_cpu_telemetry()?;
-    }
     state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
     state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
-    if let Ok(mut smart_fan) = state.smart_fan.lock() {
-        smart_fan.config = config.smart_fan_config.clone();
-    }
+    // Smart Fan hardware state is changed only through set_smart_fan_config.
+    // App-config writes must not reactivate a saved fan curve implicitly.
     save_config_internal(&app, &config)
 }
 
@@ -775,8 +771,8 @@ pub fn run() {
             get_system_info
         ])
         .setup(|app| {
-            // Load and reapply settings immediately on boot
-            let mut config = load_config_internal(app.app_handle());
+            // Load saved preferences for the UI, but keep hardware untouched at startup.
+            let config = load_config_internal(app.app_handle());
             
             // 1. Sync AppState parameters
             let state = app.state::<AppState>();
@@ -786,60 +782,22 @@ pub fn run() {
                 smart_fan.config = config.smart_fan_config.clone();
             }
 
-            // Restore Smart Auto only when the signed PawnIO backend provides live CPU telemetry.
-            if config.smart_fan_config.enabled {
-                if let Err(error) = require_cpu_telemetry() {
-                    config.smart_fan_config.enabled = false;
-                    if let Ok(mut smart_fan) = state.smart_fan.lock() {
-                        smart_fan.config.enabled = false;
-                    }
-                    crate::core::logger::add_log(&format!("[Boot Config] Smart Auto disabled because PawnIO telemetry is unavailable: {error}"));
-                }
+            // Startup is intentionally monitor-first. Saved CPU profiles, manual fan
+            // levels, and Smart Auto preferences are displayed but never applied here.
+            // Firmware retains control until the user explicitly changes a control.
+            if let Ok(mut smart_fan) = state.smart_fan.lock() {
+                smart_fan.config.enabled = false;
+                smart_fan.manual_target_level = 0;
+                smart_fan.last_applied_level = 0;
+                smart_fan.has_applied = false;
+                smart_fan.temp_history.clear();
+            }
+            if config.smart_fan_config.enabled || config.fan_enabled {
+                crate::core::logger::add_log(
+                    "[Boot Config] Saved fan preferences loaded for display; fan hardware left under firmware control."
+                );
             }
 
-            // Saved CPU limits are not automatically reapplied at startup.
-
-            // Restore the saved fan behavior independently of CPU tuning.
-            // Smart Fan owns the hardware when enabled; otherwise restore the
-            // saved manual level or return control to the HP firmware.
-            if !config.smart_fan_config.enabled {
-                if config.fan_enabled {
-                    let padded = format!("{:02}", config.fan_level);
-                    match apply_fan_mode(&format!("{}:{}", padded, padded)) {
-                        Ok(output) => {
-                            println!("[Boot Config] Manual Fan Level applied: {}", output.trim());
-                            if let Ok(mut smart_fan) = state.smart_fan.lock() {
-                                smart_fan.last_applied_level = config.fan_level;
-                                smart_fan.manual_target_level = config.fan_level;
-                                smart_fan.last_applied_time = std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap_or_default()
-                                    .as_secs();
-                                smart_fan.has_applied = true;
-                            }
-                        }
-                        Err(error) => {
-                            crate::core::logger::add_log(&format!("[Boot Config] {}", error));
-                            eprintln!("[Boot Config] Failed to apply manual fan level: {}", error);
-                        }
-                    }
-                } else {
-                    match apply_fan_mode("0:0") {
-                        Ok(_) => {
-                            println!("[Boot Config] Fan set to Auto/HP Control");
-                            if let Ok(mut smart_fan) = state.smart_fan.lock() {
-                                smart_fan.last_applied_level = 0;
-                                smart_fan.manual_target_level = 0;
-                                smart_fan.has_applied = false;
-                            }
-                        }
-                        Err(error) => {
-                            crate::core::logger::add_log(&format!("[Boot Config] {}", error));
-                            eprintln!("[Boot Config] Failed to restore HP fan control: {}", error);
-                        }
-                    }
-                }
-            }
             // Check command line arguments
             let args: Vec<String> = std::env::args().collect();
             let launch_as_widget = args.contains(&"--widget".to_string());

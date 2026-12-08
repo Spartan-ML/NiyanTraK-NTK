@@ -28,7 +28,7 @@ export interface DiagnosticsData {
         </span>
       </header>
 
-      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div class="diagnostics-grid">
         <article class="metric-card">
           <div class="metric-heading"><span>Fast PPT</span><span class="metric-unit">POWER LIMIT</span></div>
           <div class="metric-value">{{ formatValue(data?.fast_limit, 'W') }}</div>
@@ -70,7 +70,8 @@ export interface DiagnosticsData {
   `,
   styles: [`
     :host{display:block;width:100%;min-width:0}
-    .metric-card{display:flex;min-width:0;min-height:126px;flex-direction:column;justify-content:space-between;gap:14px;padding:16px;border:1px solid var(--ntk-color-border,var(--color-border-muted,#303744));border-radius:12px;background:var(--ntk-color-surface,var(--color-card-bg,#171b23))}
+    .diagnostics-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:14px;width:100%;min-width:0}
+    .metric-card{display:flex;min-width:0;min-height:132px;flex-direction:column;justify-content:space-between;gap:16px;padding:18px;border:1px solid var(--ntk-color-border,var(--color-border-muted,#303744));border-radius:12px;background:var(--ntk-color-surface,var(--color-card-bg,#171b23))}
     .metric-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#aeb6c4;font-size:12px;font-weight:600}
     .metric-unit{color:#737d8c;font-size:9px;font-weight:700;letter-spacing:.09em}
     .metric-value{color:#f4f6fa;font-size:clamp(23px,3vw,29px);font-weight:650;letter-spacing:-.045em;line-height:1;font-variant-numeric:tabular-nums}
@@ -79,7 +80,7 @@ export interface DiagnosticsData {
     .empty-icon{display:grid;width:20px;height:20px;flex:0 0 auto;place-items:center;border-radius:50%;background:rgb(59 130 246 / 12%);color:#75aaff;font-size:12px;font-weight:700}
     .empty-title{margin:0;color:#dce2eb;font-size:12px;font-weight:600}
     .empty-copy{margin:4px 0 0;color:#8993a2;font-size:11px;line-height:1.5}
-    .detail-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 15px;border:1px solid var(--ntk-color-border,#303744);border-radius:10px;background:var(--ntk-color-surface,#171b23)}
+    .detail-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 15px;border:1px solid var(--ntk-color-border,#303744);border-radius:10px;background:var(--ntk-color-surface,#171b23)}
     .detail-label{color:#9aa4b2;font-size:12px}.detail-value{color:#f1f4f8;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
   `]
 })
