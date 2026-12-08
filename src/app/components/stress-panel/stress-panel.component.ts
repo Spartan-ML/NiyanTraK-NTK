@@ -69,7 +69,7 @@ import { CommonModule } from '@angular/common';
     .seg-btn{min-width:0;min-height:40px;padding:7px 10px;border:1px solid transparent;border-radius:var(--ntk-radius-sm);background:transparent;color:var(--ntk-color-text-secondary);font-size:var(--ntk-text-sm);font-weight:550;text-align:center;cursor:pointer;transition:background var(--ntk-duration-fast),border-color var(--ntk-duration-fast),color var(--ntk-duration-fast)}
     .seg-btn:hover:not(:disabled){background:var(--ntk-color-surface-raised);color:var(--ntk-color-text-primary)}
     .seg-btn--active{border-color:rgb(59 130 246 / 28%);background:var(--ntk-color-accent-soft);color:var(--ntk-color-accent-hover);font-weight:650}
-    .seg-btn:disabled{opacity:.4;cursor:not--allowed}
+    .seg-btn:disabled{opacity:.4;cursor:not-allowed}
     .apply-btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;margin-top:2px;padding:0 18px;border:1px solid rgb(59 130 246 / 35%);border-radius:var(--ntk-radius-md);background:var(--ntk-color-accent);color:#fff;font-size:var(--ntk-text-sm);font-weight:650;cursor:pointer;transition:filter var(--ntk-duration-fast),background var(--ntk-duration-fast),border-color var(--ntk-duration-fast)}
     .apply-btn:hover:not(:disabled){filter:brightness(1.1)}
     .apply-btn:disabled{opacity:.4;cursor:not-allowed}
