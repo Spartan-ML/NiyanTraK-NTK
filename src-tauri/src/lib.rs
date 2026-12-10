@@ -560,7 +560,7 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
 
                     if is_enabled {
                         let (applied_level, d_temp, was_instant, _changed) =
-                            process_smart_fan(temp_val, skin_val, &mut *smart_fan);
+                            process_smart_fan(temp_val, skin_val, &mut smart_fan);
                         active_level = applied_level;
                         decision_temp = d_temp;
                         is_instant = was_instant;
@@ -651,7 +651,7 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
 #[repr(C)]
 #[derive(Default)]
 #[allow(non_snake_case)]
-struct SYSTEMTIME {
+struct SystemTime {
     wYear: u16,
     wMonth: u16,
     wDayOfWeek: u16,
@@ -664,13 +664,13 @@ struct SYSTEMTIME {
 
 #[cfg(target_os = "windows")]
 extern "system" {
-    fn GetLocalTime(lpSystemTime: *mut SYSTEMTIME);
+    fn GetLocalTime(lpSystemTime: *mut SystemTime);
 }
 
 fn get_local_timestamp() -> String {
     #[cfg(target_os = "windows")]
     {
-        let mut st = SYSTEMTIME::default();
+        let mut st = SystemTime::default();
         unsafe {
             GetLocalTime(&mut st);
         }
@@ -729,7 +729,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 
     if enabled {
         let mut cmd = std::process::Command::new("schtasks");
-        cmd.args(&[
+        cmd.args([
             "/create",
             "/tn",
             "NiyanTraK_Autostart",
@@ -753,7 +753,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
         }
     } else {
         let mut cmd = std::process::Command::new("schtasks");
-        cmd.args(&["/delete", "/tn", "NiyanTraK_Autostart", "/f"]);
+        cmd.args(["/delete", "/tn", "NiyanTraK_Autostart", "/f"]);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
@@ -765,7 +765,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn get_autostart() -> Result<bool, String> {
     let mut cmd = std::process::Command::new("schtasks");
-    cmd.args(&["/query", "/tn", "NiyanTraK_Autostart"]);
+    cmd.args(["/query", "/tn", "NiyanTraK_Autostart"]);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
 
@@ -778,7 +778,7 @@ fn get_autostart() -> Result<bool, String> {
 
 fn get_registry_value(key: &str, value: &str) -> Option<String> {
     let mut cmd = std::process::Command::new("reg");
-    cmd.args(&["query", key, "/v", value]);
+    cmd.args(["query", key, "/v", value]);
     #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
     #[cfg(target_os = "windows")]
