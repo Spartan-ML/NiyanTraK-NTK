@@ -27,10 +27,10 @@ impl PsSession {
 
         let mut child = cmd.spawn()?;
         let stdout = child.stdout.take().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stdout")
+            std::io::Error::other("Failed to capture stdout")
         })?;
         let mut stderr = child.stderr.take().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stderr")
+            std::io::Error::other("Failed to capture stderr")
         })?;
 
         // A piped stderr stream must be consumed continuously. Otherwise a
@@ -50,7 +50,7 @@ impl PsSession {
 
     fn send_command(&mut self, command: &str) -> std::io::Result<String> {
         let stdin = self.child.stdin.as_mut().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::Other, "Failed to capture stdin")
+            std::io::Error::other("Failed to capture stdin")
         })?;
 
         // Redirect PowerShell output streams and append a marker so the persistent
@@ -122,13 +122,8 @@ pub fn run_script(script_path: &Path, args: &[&str]) -> std::io::Result<String> 
     let mut lock = get_session().lock().unwrap();
 
     if lock.is_none() {
-        match PsSession::new() {
-            Ok(session) => {
-                *lock = Some(session);
-                println!("[PsSession] Persistent PowerShell session started.");
-            }
-            Err(error) => return Err(error),
-        }
+        *lock = Some(PsSession::new()?);
+        println!("[PsSession] Persistent PowerShell session started.");
     }
 
     if let Some(ref mut session) = *lock {
@@ -151,10 +146,7 @@ pub fn run_script(script_path: &Path, args: &[&str]) -> std::io::Result<String> 
             }
         }
     } else {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "Failed to initialize PowerShell session",
-        ))
+        Err(std::io::Error::other("Failed to initialize PowerShell session"))
     }
 }
 
