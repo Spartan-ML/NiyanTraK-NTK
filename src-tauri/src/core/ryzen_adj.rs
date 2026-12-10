@@ -2,6 +2,57 @@ use serde_json::json;
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[derive(Clone, Copy)]
+struct AppliedCpuLimits { watts: u32, temperature: u32 }
+
+static LAST_APPLIED_CPU_LIMITS: OnceLock<std::sync::Mutex<Option<AppliedCpuLimits>>> = OnceLock::new();
+
+#[cfg(windows)]
+fn current_power_source() -> &'static str {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32; }
+    let mut status = SystemPowerStatus { ac_line_status: 255, battery_flag: 255,
+        battery_life_percent: 255, system_status_flag: 0,
+        battery_life_time: u32::MAX, battery_full_life_time: u32::MAX };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 { return "unknown"; }
+    match status.ac_line_status { 0 => "battery", 1 => "ac", _ => "unknown" }
+}
+
+#[cfg(not(windows))]
+fn current_power_source() -> &'static str { "unknown" }
+
+fn applied_limits_match(data: &serde_json::Value, expected: AppliedCpuLimits) -> bool {
+    limit_matches(data.get("fast_limit").and_then(serde_json::Value::as_f64), expected.watts as f64)
+        && limit_matches(data.get("slow_limit").and_then(serde_json::Value::as_f64), expected.watts as f64)
+        && limit_matches(data.get("tctl_limit").and_then(serde_json::Value::as_f64), expected.temperature as f64)
+}
+
+fn annotate_power_state(data: &mut serde_json::Value) {
+    let source = current_power_source();
+    let expected = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None))
+        .lock().ok().and_then(|limits| *limits);
+    if let Some(object) = data.as_object_mut() {
+        object.insert("power_source".into(), serde_json::Value::String(source.into()));
+        object.insert("last_applied_power_limit_w".into(), expected
+            .map(|limits| serde_json::Value::from(limits.watts)).unwrap_or(serde_json::Value::Null));
+        object.insert("last_applied_temperature_limit_c".into(), expected
+            .map(|limits| serde_json::Value::from(limits.temperature)).unwrap_or(serde_json::Value::Null));
+        let matches = expected.map(|limits| applied_limits_match(data, limits));
+        object.insert("applied_limits_match".into(), matches
+            .map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null));
+    }
+}
+
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -529,6 +580,10 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
         }
     }
 
+    if let Ok(mut last_applied) = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None)).lock() {
+        *last_applied = Some(AppliedCpuLimits { watts, temperature });
+    }
+
     let stapm_actual = data.get("stapm_limit").and_then(serde_json::Value::as_f64);
     let stapm_verified = limit_matches(stapm_actual, watts as f64);
     let stapm_status = if stapm_verified {
@@ -562,10 +617,13 @@ pub fn get_cpu_status() -> RyzenAdjResponse {
         #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
     });
     match result {
-        Ok(data) => RyzenAdjResponse {
-            success: true,
-            message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
-            data: Some(data),
+        Ok(mut data) => {
+            annotate_power_state(&mut data);
+            RyzenAdjResponse {
+                success: true,
+                message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
+                data: Some(data),
+            }
         },
         Err(error) => unavailable(error),
     }
@@ -615,6 +673,15 @@ mod tests {
         assert!(!limit_matches(None, 35.0));
         assert!(!limit_matches(Some(f64::NAN), 35.0));
         assert!(!limit_matches(Some(38.0), 35.0));
+    }
+
+    #[test]
+    fn applied_limit_comparison_detects_firmware_overrides() {
+        let expected = super::AppliedCpuLimits { watts: 25, temperature: 80 };
+        let matching = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0, "tctl_limit": 80.0 });
+        let changed = serde_json::json!({ "fast_limit": 15.0, "slow_limit": 15.0, "tctl_limit": 80.0 });
+        assert!(super::applied_limits_match(&matching, expected));
+        assert!(!super::applied_limits_match(&changed, expected));
     }
 
     #[test]
