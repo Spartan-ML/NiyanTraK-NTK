@@ -985,7 +985,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async toggleStressTest() {
-    if (!this.stressTestingSupported && !this.stressActive) {
+    if (this.stressStatusKnown && !this.stressTestingSupported && !this.stressActive) {
       this.showToast('CPU stress testing requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
       return;
     }
