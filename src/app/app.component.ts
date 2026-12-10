@@ -76,7 +76,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
                 <section class="overview-section diagnostics-section"><div class="section-heading"><div><h2>Hardware diagnostics</h2><p>Reported limits and firmware information.</p></div></div><app-diagnostics-panel [data]="cpuLimits"></app-diagnostics-panel></section>
               </ng-container>
               <ng-container *ngIf="activePage === 'fancurve'"><header class="page-heading"><div><p class="eyebrow">THERMAL MANAGEMENT</p><h1>Cooling</h1><p class="page-subtitle">Configure automatic fan behavior and custom fan curves.</p></div></header><app-fan-curve-panel [supported]="smartFanSupported" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel></ng-container>
-              <ng-container *ngIf="activePage === 'stress'"><header class="page-heading"><div><p class="eyebrow">STABILITY & THERMALS</p><h1>Stress Test</h1><p class="page-subtitle">Test CPU behavior while monitoring thermal safety.</p></div></header><app-stress-panel [stressActive]="stressActive" [supported]="stressTestingSupported" [stressDuration]="stressDuration" [stressTotal]="stressTotal" [stressSelectedDuration]="stressSelectedDuration" [stressSelectedIntensity]="stressSelectedIntensity" (selectDuration)="stressSelectedDuration = $event; stressTotal = $event" (selectIntensity)="stressSelectedIntensity = $event" (toggleStress)="toggleStressTest()"></app-stress-panel></ng-container>
+              <ng-container *ngIf="activePage === 'stress'"><header class="page-heading"><div><p class="eyebrow">STABILITY & THERMALS</p><h1>Stress Test</h1><p class="page-subtitle">Test CPU behavior while monitoring thermal safety.</p></div></header><app-stress-panel [stressActive]="stressActive" [statusKnown]="stressStatusKnown" [statusError]="stressStatusError" [supported]="stressTestingSupported" [stressDuration]="stressDuration" [stressTotal]="stressTotal" [stressSelectedDuration]="stressSelectedDuration" [stressSelectedIntensity]="stressSelectedIntensity" (selectDuration)="stressSelectedDuration = $event; stressTotal = $event" (selectIntensity)="stressSelectedIntensity = $event" (toggleStress)="toggleStressTest()"></app-stress-panel></ng-container>
               <ng-container *ngIf="activePage === 'settings'"><header class="page-heading"><div><p class="eyebrow">PREFERENCES</p><h1>Settings</h1><p class="page-subtitle">Application behavior, startup and system integration.</p></div></header><app-settings-panel (showToast)="showToast($event.message, $event.type)"></app-settings-panel></ng-container>
               <ng-container *ngIf="activePage === 'about'"><app-about-panel (showToast)="showToast($event.message, $event.type)"></app-about-panel></ng-container>
             </div>
@@ -990,7 +990,7 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
 
-    if (this.stressActive) {
+    if (this.stressActive || !this.stressStatusKnown) {
       try {
         await this.ryzenService.stopCpuStress();
         this.stressActive = false;
