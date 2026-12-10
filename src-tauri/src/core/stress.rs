@@ -29,7 +29,7 @@ fn resolve_worker_count(
     };
 
     let cores = available_cores.max(1);
-    Ok(((cores * percent + 99) / 100).max(1))
+    Ok(((cores * percent).div_ceil(100)).max(1))
 }
 
 fn read_thermal_status() -> Result<(f64, Option<f64>), String> {
@@ -79,8 +79,7 @@ pub fn start_cpu_stress(duration_secs: u64, intensity: String) -> Result<bool, S
 
     // Do not start a load test unless the safety monitor can read a valid CPU temperature.
     let (cpu_temp, skin_temp) = read_thermal_status()?;
-    if cpu_temp >= CPU_ABORT_TEMP_C || skin_temp.map_or(false, |temp| temp >= APU_SKIN_ABORT_TEMP_C)
-    {
+    if cpu_temp >= CPU_ABORT_TEMP_C || skin_temp.is_some_and(|temp| temp >= APU_SKIN_ABORT_TEMP_C) {
         return Err(format!(
             "Stress test cannot start: temperature is already too high (CPU {:.1}°C{}).",
             cpu_temp,
