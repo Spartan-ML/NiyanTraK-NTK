@@ -1,14 +1,19 @@
 mod core;
 
-use core::profiles::get_profile;
+use crate::core::fan::{
+    apply_fan_mode, process_smart_fan, validate_smart_fan_config, SmartFanConfig, SmartFanState,
+};
 use core::executor::apply_profile;
-use crate::core::fan::{apply_fan_mode, SmartFanState, SmartFanConfig, process_smart_fan, validate_smart_fan_config};
-use core::ryzen_adj::{RyzenAdjResponse, set_performance_mode, set_balanced_mode, set_silent_mode, set_custom_limits, get_cpu_status as query_cpu_status};
-use core::stress::{start_cpu_stress, stop_cpu_stress, get_stress_status};
+use core::profiles::get_profile;
+use core::ryzen_adj::{
+    get_cpu_status as query_cpu_status, set_balanced_mode, set_custom_limits, set_performance_mode,
+    set_silent_mode, RyzenAdjResponse,
+};
+use core::stress::{get_stress_status, start_cpu_stress, stop_cpu_stress};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
@@ -79,7 +84,8 @@ impl Default for AppConfig {
 
 fn get_config_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create AppData folder: {}", e))?;
+    std::fs::create_dir_all(&app_dir)
+        .map_err(|e| format!("Failed to create AppData folder: {}", e))?;
     Ok(app_dir.join("app_config.toml"))
 }
 
@@ -184,10 +190,18 @@ fn get_app_config(app: tauri::AppHandle) -> AppConfig {
 }
 
 #[tauri::command]
-fn save_app_config(app: tauri::AppHandle, state: tauri::State<'_, AppState>, config: AppConfig) -> Result<(), String> {
+fn save_app_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    config: AppConfig,
+) -> Result<(), String> {
     validate_smart_fan_config(&config.smart_fan_config)?;
-    state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
-    state.export_on_shutdown.store(config.export_on_shutdown, Ordering::Relaxed);
+    state
+        .minimize_to_tray
+        .store(config.minimize_to_tray, Ordering::Relaxed);
+    state
+        .export_on_shutdown
+        .store(config.export_on_shutdown, Ordering::Relaxed);
     // Smart Fan hardware state is changed only through set_smart_fan_config.
     // App-config writes must not reactivate a saved fan curve implicitly.
     save_config_internal(&app, &config)
@@ -210,8 +224,7 @@ fn set_export_on_shutdown(state: tauri::State<'_, AppState>, enabled: bool) {
 
 #[tauri::command]
 fn run_profile(profile: String) -> Result<String, String> {
-    let selected = get_profile(&profile)
-        .ok_or_else(|| format!("Unknown profile: {}", profile))?;
+    let selected = get_profile(&profile).ok_or_else(|| format!("Unknown profile: {}", profile))?;
     apply_profile(selected)
 }
 
@@ -239,19 +252,27 @@ fn set_fan_mode(state: tauri::State<'_, AppState>, mode: String) -> Result<Strin
 
 fn require_cpu_telemetry() -> Result<(), String> {
     let status = crate::core::ryzen_adj::get_cpu_status();
-    let valid_temperature = status.data.as_ref()
+    let valid_temperature = status
+        .data
+        .as_ref()
         .and_then(|data| data.get("tctl_value"))
         .and_then(serde_json::Value::as_f64)
         .map(|value| value.is_finite() && value > 0.0 && value <= 150.0)
         .unwrap_or(false);
     if !status.success || !valid_temperature {
-        return Err(format!("Smart Auto requires live PawnIO CPU temperature telemetry: {}", status.message));
+        return Err(format!(
+            "Smart Auto requires live PawnIO CPU temperature telemetry: {}",
+            status.message
+        ));
     }
     Ok(())
 }
 
 #[tauri::command]
-fn set_smart_fan_config(state: tauri::State<'_, AppState>, config: SmartFanConfig) -> Result<(), String> {
+fn set_smart_fan_config(
+    state: tauri::State<'_, AppState>,
+    config: SmartFanConfig,
+) -> Result<(), String> {
     if config.enabled {
         require_cpu_telemetry()?;
     }
@@ -275,7 +296,6 @@ fn get_smart_fan_config(state: tauri::State<'_, AppState>) -> Result<SmartFanCon
     Ok(smart_fan.config.clone())
 }
 
-
 #[tauri::command]
 async fn set_cpu_mode(mode: String) -> RyzenAdjResponse {
     match mode.as_str() {
@@ -286,7 +306,7 @@ async fn set_cpu_mode(mode: String) -> RyzenAdjResponse {
             success: false,
             message: format!("Unknown CPU mode: {}", mode),
             data: None,
-        }
+        },
     }
 }
 
@@ -303,7 +323,8 @@ fn validate_custom_presets(presets_json: &str) -> Result<(), String> {
 
     let presets: serde_json::Value = serde_json::from_str(presets_json)
         .map_err(|error| format!("Invalid custom preset JSON: {}", error))?;
-    let presets = presets.as_array()
+    let presets = presets
+        .as_array()
         .ok_or_else(|| "Custom presets must be a JSON array.".to_string())?;
 
     if presets.len() > 50 {
@@ -313,51 +334,89 @@ fn validate_custom_presets(presets_json: &str) -> Result<(), String> {
     let mut ids = std::collections::HashSet::new();
     for (index, preset) in presets.iter().enumerate() {
         let field_error = |field: &str, reason: &str| {
-            format!("Custom preset {} has an invalid {}: {}.", index + 1, field, reason)
+            format!(
+                "Custom preset {} has an invalid {}: {}.",
+                index + 1,
+                field,
+                reason
+            )
         };
 
-        let object = preset.as_object()
+        let object = preset
+            .as_object()
             .ok_or_else(|| field_error("entry", "expected an object"))?;
 
-        let name = object.get("name").and_then(serde_json::Value::as_str)
+        let name = object
+            .get("name")
+            .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty() && value.len() <= 64)
-            .ok_or_else(|| field_error("name", "must be a non-empty string of at most 64 characters"))?;
+            .ok_or_else(|| {
+                field_error(
+                    "name",
+                    "must be a non-empty string of at most 64 characters",
+                )
+            })?;
 
         if !ids.insert(name.to_lowercase()) {
             return Err(field_error("name", "duplicate preset ID"));
         }
 
-        let label = object.get("label").and_then(serde_json::Value::as_str)
+        let label = object
+            .get("label")
+            .and_then(serde_json::Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty() && value.len() <= 40)
-            .ok_or_else(|| field_error("label", "must be a non-empty string of at most 40 characters"))?;
+            .ok_or_else(|| {
+                field_error(
+                    "label",
+                    "must be a non-empty string of at most 40 characters",
+                )
+            })?;
 
         let _ = label;
 
-        let power = object.get("powerLimit").and_then(serde_json::Value::as_f64)
+        let power = object
+            .get("powerLimit")
+            .and_then(serde_json::Value::as_f64)
             .filter(|value| value.is_finite() && (8.0..=55.0).contains(value))
             .ok_or_else(|| field_error("powerLimit", "must be between 8 and 55 watts"))?;
 
         let _ = power;
 
-        object.get("tempLimit").and_then(serde_json::Value::as_f64)
+        object
+            .get("tempLimit")
+            .and_then(serde_json::Value::as_f64)
             .filter(|value| value.is_finite() && (50.0..=95.0).contains(value))
             .ok_or_else(|| field_error("tempLimit", "must be between 50 and 95 degrees Celsius"))?;
 
-        object.get("fanLevel").and_then(serde_json::Value::as_u64)
+        object
+            .get("fanLevel")
+            .and_then(serde_json::Value::as_u64)
             .filter(|value| *value <= 39)
             .ok_or_else(|| field_error("fanLevel", "must be an integer between 0 and 39"))?;
 
-        let fan = object.get("fan").and_then(serde_json::Value::as_str)
+        let fan = object
+            .get("fan")
+            .and_then(serde_json::Value::as_str)
             .ok_or_else(|| field_error("fan", "must be a string"))?;
         if fan != "manual" {
-            return Err(field_error("fan", "custom presets must use manual fan control"));
+            return Err(field_error(
+                "fan",
+                "custom presets must use manual fan control",
+            ));
         }
 
-        object.get("fanLabel").and_then(serde_json::Value::as_str)
+        object
+            .get("fanLabel")
+            .and_then(serde_json::Value::as_str)
             .filter(|value| !value.trim().is_empty() && value.len() <= 32)
-            .ok_or_else(|| field_error("fanLabel", "must be a non-empty string of at most 32 characters"))?;
+            .ok_or_else(|| {
+                field_error(
+                    "fanLabel",
+                    "must be a non-empty string of at most 32 characters",
+                )
+            })?;
 
         if object.get("isCustom").and_then(serde_json::Value::as_bool) != Some(true) {
             return Err(field_error("isCustom", "must be true"));
@@ -378,7 +437,8 @@ async fn save_custom_presets(app: tauri::AppHandle, presets: String) -> Result<S
     validate_custom_presets(&presets)?;
 
     let app_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    std::fs::create_dir_all(&app_dir).map_err(|e| format!("Failed to create AppData folder: {}", e))?;
+    std::fs::create_dir_all(&app_dir)
+        .map_err(|e| format!("Failed to create AppData folder: {}", e))?;
     let presets_path = app_dir.join("custom_presets.json");
     std::fs::write(&presets_path, presets)
         .map_err(|e| format!("Failed to write preset config: {}", e))?;
@@ -395,8 +455,12 @@ async fn load_custom_presets(app: tauri::AppHandle) -> Result<String, String> {
 
     let content = std::fs::read_to_string(&presets_path)
         .map_err(|e| format!("Failed to read preset config: {}", e))?;
-    validate_custom_presets(&content)
-        .map_err(|error| format!("Saved custom presets are invalid ({}). The preset file was left unchanged.", error))?;
+    validate_custom_presets(&content).map_err(|error| {
+        format!(
+            "Saved custom presets are invalid ({}). The preset file was left unchanged.",
+            error
+        )
+    })?;
     Ok(content)
 }
 
@@ -459,12 +523,15 @@ mod custom_preset_validation_tests {
             "isCustom": true,
             "tempLimit": 75
         }
-    ]"#
+    ]"#,
         );
         assert!(validate_custom_presets(&duplicate).is_err());
 
-        let invalid_pin = VALID_PRESET.replace(r#""tempLimit": 80"#, r#""tempLimit": 80,
-            "isPinned": "yes""#);
+        let invalid_pin = VALID_PRESET.replace(
+            r#""tempLimit": 80"#,
+            r#""tempLimit": 80,
+            "isPinned": "yes""#,
+        );
         assert!(validate_custom_presets(&invalid_pin).is_err());
     }
 }
@@ -482,11 +549,18 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
 
                 if let Ok(mut smart_fan) = state.smart_fan.lock() {
                     is_enabled = smart_fan.config.enabled;
-                    let temp_val = obj.get("tctl_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let skin_val = obj.get("apu_skin_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let temp_val = obj
+                        .get("tctl_value")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
+                    let skin_val = obj
+                        .get("apu_skin_value")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(0.0);
 
                     if is_enabled {
-                        let (applied_level, d_temp, was_instant, _changed) = process_smart_fan(temp_val, skin_val, &mut *smart_fan);
+                        let (applied_level, d_temp, was_instant, _changed) =
+                            process_smart_fan(temp_val, skin_val, &mut *smart_fan);
                         active_level = applied_level;
                         decision_temp = d_temp;
                         is_instant = was_instant;
@@ -526,11 +600,26 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
                     }
                 }
 
-                obj.insert("smart_fan_enabled".to_string(), serde_json::Value::Bool(is_enabled));
-                obj.insert("smart_fan_active_level".to_string(), serde_json::Value::Number(serde_json::Number::from(active_level)));
+                obj.insert(
+                    "smart_fan_enabled".to_string(),
+                    serde_json::Value::Bool(is_enabled),
+                );
+                obj.insert(
+                    "smart_fan_active_level".to_string(),
+                    serde_json::Value::Number(serde_json::Number::from(active_level)),
+                );
                 if is_enabled {
-                    obj.insert("smart_fan_decision_temp".to_string(), serde_json::Value::Number(serde_json::Number::from_f64(decision_temp).unwrap_or(serde_json::Number::from(0))));
-                    obj.insert("smart_fan_is_instant".to_string(), serde_json::Value::Bool(is_instant));
+                    obj.insert(
+                        "smart_fan_decision_temp".to_string(),
+                        serde_json::Value::Number(
+                            serde_json::Number::from_f64(decision_temp)
+                                .unwrap_or(serde_json::Number::from(0)),
+                        ),
+                    );
+                    obj.insert(
+                        "smart_fan_is_instant".to_string(),
+                        serde_json::Value::Bool(is_instant),
+                    );
                 }
             }
         }
@@ -557,7 +646,6 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
     }
     res
 }
-
 
 #[cfg(target_os = "windows")]
 #[repr(C)]
@@ -600,10 +688,12 @@ fn get_local_timestamp() -> String {
     }
 }
 
-
-
 #[tauri::command]
-fn export_debug_logs(app: tauri::AppHandle, is_scheduled: bool, timestamp: String) -> Result<String, String> {
+fn export_debug_logs(
+    app: tauri::AppHandle,
+    is_scheduled: bool,
+    timestamp: String,
+) -> Result<String, String> {
     let logs = core::logger::get_recent_logs();
     if let Ok(mut doc_dir) = app.path().document_dir() {
         doc_dir.push("NTK");
@@ -633,23 +723,29 @@ fn export_debug_logs(app: tauri::AppHandle, is_scheduled: bool, timestamp: Strin
 fn set_autostart(enabled: bool) -> Result<(), String> {
     let exe_path = std::env::current_exe()
         .map_err(|e| format!("Failed to get current executable path: {}", e))?;
-    let exe_str = exe_path.to_str()
+    let exe_str = exe_path
+        .to_str()
         .ok_or_else(|| "Invalid path encoding".to_string())?;
 
     if enabled {
         let mut cmd = std::process::Command::new("schtasks");
         cmd.args(&[
             "/create",
-            "/tn", "NiyanTraK_Autostart",
-            "/tr", &format!("\"{}\" --autostart", exe_str),
-            "/sc", "onlogon",
-            "/rl", "highest",
-            "/f"
+            "/tn",
+            "NiyanTraK_Autostart",
+            "/tr",
+            &format!("\"{}\" --autostart", exe_str),
+            "/sc",
+            "onlogon",
+            "/rl",
+            "highest",
+            "/f",
         ]);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
-        let status = cmd.status()
+        let status = cmd
+            .status()
             .map_err(|e| format!("Failed to execute schtasks command: {}", e))?;
 
         if !status.success() {
@@ -657,11 +753,7 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
         }
     } else {
         let mut cmd = std::process::Command::new("schtasks");
-        cmd.args(&[
-            "/delete",
-            "/tn", "NiyanTraK_Autostart",
-            "/f"
-        ]);
+        cmd.args(&["/delete", "/tn", "NiyanTraK_Autostart", "/f"]);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
 
@@ -673,14 +765,12 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 #[tauri::command]
 fn get_autostart() -> Result<bool, String> {
     let mut cmd = std::process::Command::new("schtasks");
-    cmd.args(&[
-        "/query",
-        "/tn", "NiyanTraK_Autostart"
-    ]);
+    cmd.args(&["/query", "/tn", "NiyanTraK_Autostart"]);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
 
-    let output = cmd.output()
+    let output = cmd
+        .output()
         .map_err(|e| format!("Failed to execute schtasks query: {}", e))?;
 
     Ok(output.status.success())
@@ -720,11 +810,18 @@ pub struct SystemInfo {
 fn get_system_info() -> SystemInfo {
     #[cfg(target_os = "windows")]
     {
-        let mfg = get_registry_value("HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemManufacturer")
-            .unwrap_or_else(|| "UNKNOWN".to_string());
-        let model = get_registry_value("HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName")
-            .unwrap_or_else(|| "UNKNOWN".to_string());
-        let is_hp = mfg.to_uppercase().contains("HP") || mfg.to_uppercase().contains("HEWLETT-PACKARD");
+        let mfg = get_registry_value(
+            "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS",
+            "SystemManufacturer",
+        )
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+        let model = get_registry_value(
+            "HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS",
+            "SystemProductName",
+        )
+        .unwrap_or_else(|| "UNKNOWN".to_string());
+        let is_hp =
+            mfg.to_uppercase().contains("HP") || mfg.to_uppercase().contains("HEWLETT-PACKARD");
 
         SystemInfo {
             manufacturer: mfg,
