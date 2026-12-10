@@ -160,6 +160,7 @@ fn core_limits_verified(data: &serde_json::Value, watts: u32, temperature: u32) 
     })
 }
 
+#[cfg(test)]
 fn has_usable_telemetry(
     cpu_temperature: Option<f64>,
     fast_power: Option<f64>,
@@ -503,12 +504,12 @@ mod pawnio {
 
     fn mp1_mailbox(code: u32) -> Option<Mailbox> {
         Some(match code {
-            10 | 12 | 23 | 24 | 25 | 30 => Mailbox {
+            10..=12 | 23..=25 | 30 => Mailbox {
                 message: 0x03B10528,
                 response: 0x03B10578,
                 arguments: 0x03B10998,
             },
-            31 | 32 | 33 | 34 => Mailbox {
+            31..=34 => Mailbox {
                 message: 0x03B10928,
                 response: 0x03B10978,
                 arguments: 0x03B10998,
@@ -668,7 +669,7 @@ mod pawnio {
                 1 | 13 | 22 => (0x14, 0x15, 0x16, 0x19, Some(0x38)),
                 10 | 12 | 23 | 25 | 30 => (0x14, 0x15, 0x16, 0x19, Some(0x33)),
                 24 => (0x14, 0x15, 0x16, 0x19, None),
-                31 | 32 | 33 => (0x14, 0x15, 0x16, 0x19, None),
+                31..=33 => (0x14, 0x15, 0x16, 0x19, None),
                 28 => (0x4F, 0x3E, 0x5F, 0x3F, None),
                 _ => {
                     return Err(format!(
