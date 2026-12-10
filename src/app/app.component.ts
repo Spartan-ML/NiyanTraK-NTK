@@ -583,27 +583,40 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  async applyCustomTdp() {
+  private async applyCpuLimits(powerLimit: number, temperatureLimit: number, description: string): Promise<boolean> {
     if (!this.cpuTuningSupported) {
+      this.profileAppliedThisSession = false;
       this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
-      return;
+      return false;
     }
-    this.showToast('Adjusting thermal limits...', 'info');
 
+    this.showToast('Applying CPU limits and verifying hardware readback...', 'info');
+    const result = await this.ryzenService.setTdp(powerLimit, temperatureLimit);
+    this.profileAppliedThisSession = result.success;
+
+    if (!result.success) {
+      this.showToast(result.message || `Failed to apply ${description}.`, 'error');
+      return false;
+    }
+
+    this.pollCpuStatus();
+    this.showToast(result.message || `${description} applied and verified.`, 'success');
+    return true;
+  }
+
+  async applyCustomTdp() {
     this.cpuMode = 'custom';
-    if (this.cpuTdp < 8)  this.cpuTdp = 8;
-    if (this.cpuTdp > 55) this.cpuTdp = 55;
-    if (this.cpuTempLimit < 50) this.cpuTempLimit = 50;
-    if (this.cpuTempLimit > 95) this.cpuTempLimit = 95;
-    const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
-    if (res.success) {
-      await new Promise(resolve => setTimeout(resolve, 600));
-      this.profileAppliedThisSession = true;
-      this.showToast(`Limits set: TDP ${this.cpuTdp}W · Temp ${this.cpuTempLimit}°C`, 'success');
-      this.pollCpuStatus();
-      await this.saveActiveProfileConfig();
-    } else {
-      this.showToast(res.message || 'Failed to set limits.', 'error');
+    this.cpuTdp = Math.min(55, Math.max(8, this.cpuTdp));
+    this.cpuTempLimit = Math.min(95, Math.max(50, this.cpuTempLimit));
+
+    const applied = await this.applyCpuLimits(this.cpuTdp, this.cpuTempLimit, 'Custom CPU limits');
+    if (applied) {
+      try {
+        await this.saveActiveProfileConfig();
+      } catch (error) {
+        console.error('[CPU] Hardware limits applied, but profile persistence failed:', error);
+        this.showToast('CPU limits were applied, but the selected profile could not be saved.', 'error');
+      }
     }
   }
 
@@ -715,13 +728,36 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async applyProfile() {
-    if (!this.profileName) { this.showToast('Please select a profile first.', 'error'); return; }
+    const profile = this.profiles.find(item => item.name === this.profileName);
+    if (!profile) {
+      this.showToast('Please select a valid profile first.', 'error');
+      return;
+    }
+
+    const temperatureLimit = profile.tempLimit ?? (
+      profile.name === 'performance' || profile.name === 'extreme' ? 90 :
+      profile.name === 'table' || profile.name === 'laptop' ? 80 : 70
+    );
+    this.cpuTdp = profile.powerLimit;
+    this.cpuTempLimit = temperatureLimit;
+    this.cpuMode = (profile.isCustom ? 'custom' : profile.name) as any;
+
+    const applied = await this.applyCpuLimits(profile.powerLimit, temperatureLimit, `Profile '${profile.label}'`);
+    if (!applied) return;
+
+    if (this.fanEnabled) {
+      const fanApplied = await this.applyFan();
+      if (!fanApplied) {
+        this.showToast('CPU profile was applied and verified, but its fan setting failed.', 'error');
+        return;
+      }
+    }
+
     try {
-      const res = await invoke<string>('run_profile', { profile: this.profileName.toLowerCase() });
-      console.log(`[Profile] ${res}`);
-      this.showToast(`Profile '${this.profileName}' applied`, 'success');
-    } catch (err) {
-      this.showToast(`Failed to apply profile: ${err}`, 'error');
+      await this.saveActiveProfileConfig();
+    } catch (error) {
+      console.error('[Profile] Applied profile could not be persisted:', error);
+      this.showToast('CPU profile was applied, but the selected profile could not be saved.', 'error');
     }
   }
 
@@ -876,18 +912,20 @@ export class AppComponent implements OnInit, OnDestroy {
       
       this.cpuMode = (p.isCustom ? 'custom' : p.name) as any;
       
-      const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
-      if (res.success) {
-        this.profileAppliedThisSession = true;
-        this.showToast(`Profile '${p.label}' applied (TDP: ${this.cpuTdp}W, Temp: ${this.cpuTempLimit}°C)`, 'success');
-      } else {
-        this.showToast(res.message || 'Failed to apply profile TDP.', 'error');
+      const applied = await this.applyCpuLimits(this.cpuTdp, this.cpuTempLimit, `Profile '${p.label}'`);
+
+      if (applied && this.fanEnabled) {
+        const fanApplied = await this.applyFan();
+        if (!fanApplied) {
+          this.showToast('CPU profile was applied and verified, but its fan setting failed.', 'error');
+        }
       }
 
-      if (this.fanEnabled) {
-        await this.applyFan();
-      } else {
+      try {
         await this.saveActiveProfileConfig();
+      } catch (error) {
+        console.error('[Profile] Selected profile could not be persisted:', error);
+        this.showToast('Profile selection could not be saved.', 'error');
       }
     }
   }
