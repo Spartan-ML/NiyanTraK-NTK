@@ -81,6 +81,35 @@ fn limit_matches(actual: Option<f64>, expected: f64) -> bool {
     actual.map(|value| value.is_finite() && (value - expected).abs() <= 1.0) == Some(true)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StapmWriteStatus { Verified, Rejected, Unverified }
+
+fn resolve_stapm_status(actual: Option<f64>, expected: f64, command_succeeded: bool) -> StapmWriteStatus {
+    if limit_matches(actual, expected) {
+        StapmWriteStatus::Verified
+    } else if command_succeeded {
+        StapmWriteStatus::Unverified
+    } else {
+        StapmWriteStatus::Rejected
+    }
+}
+
+fn core_limits_verified(data: &serde_json::Value, watts: u32, temperature: u32) -> bool {
+    [
+        ("fast_limit", watts as f64),
+        ("slow_limit", watts as f64),
+        ("tctl_limit", temperature as f64),
+    ].iter().all(|(key, expected)| {
+        limit_matches(data.get(*key).and_then(serde_json::Value::as_f64), *expected)
+    })
+}
+
+fn has_usable_telemetry(cpu_temperature: Option<f64>, fast_power: Option<f64>,
+    slow_power: Option<f64>, stapm_power: Option<f64>) -> bool {
+    [cpu_temperature, fast_power, slow_power, stapm_power]
+        .iter().any(|value| value.map(|v| v.is_finite()).unwrap_or(false))
+}
+
 #[cfg(windows)]
 mod pawnio {
     use serde_json::json;
@@ -565,19 +594,12 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
         };
     }
     let data = status.data.as_ref().unwrap();
-    for (key, expected) in [
-        ("fast_limit", watts as f64),
-        ("slow_limit", watts as f64),
-        ("tctl_limit", temperature as f64),
-    ] {
-        let actual = data.get(key).and_then(serde_json::Value::as_f64);
-        if !limit_matches(actual, expected) {
-            return RyzenAdjResponse {
-                success: false,
-                message: format!("CPU setting was not verified: {key} did not read back as requested."),
-                data: status.data,
-            };
-        }
+    if !core_limits_verified(data, watts, temperature) {
+        return RyzenAdjResponse {
+            success: false,
+            message: "CPU settings were sent, but Fast PPT, Slow PPT, or Tctl did not match the requested values on hardware readback.".to_string(),
+            data: status.data,
+        };
     }
 
     if let Ok(mut last_applied) = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None)).lock() {
@@ -585,13 +607,10 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
     }
 
     let stapm_actual = data.get("stapm_limit").and_then(serde_json::Value::as_f64);
-    let stapm_verified = limit_matches(stapm_actual, watts as f64);
-    let stapm_status = if stapm_verified {
-        "verified"
-    } else if write_outcome.stapm_command_succeeded {
-        "unverified"
-    } else {
-        "rejected"
+    let stapm_status = match resolve_stapm_status(stapm_actual, watts as f64, write_outcome.stapm_command_succeeded) {
+        StapmWriteStatus::Verified => "verified",
+        StapmWriteStatus::Rejected => "rejected",
+        StapmWriteStatus::Unverified => "unverified",
     };
 
     let mut response_data = status.data;
@@ -682,6 +701,33 @@ mod tests {
         let changed = serde_json::json!({ "fast_limit": 15.0, "slow_limit": 15.0, "tctl_limit": 80.0 });
         assert!(super::applied_limits_match(&matching, expected));
         assert!(!super::applied_limits_match(&changed, expected));
+    }
+
+    #[test]
+    fn stapm_status_distinguishes_verified_rejected_and_unverified() {
+        use super::StapmWriteStatus::*;
+        assert_eq!(super::resolve_stapm_status(Some(25.0), 25.0, true), Verified);
+        assert_eq!(super::resolve_stapm_status(Some(10.0), 25.0, false), Rejected);
+        assert_eq!(super::resolve_stapm_status(None, 25.0, true), Unverified);
+    }
+
+    #[test]
+    fn core_limit_verification_requires_all_three_readbacks() {
+        let complete = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0, "tctl_limit": 80.0 });
+        let missing = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0 });
+        let mismatched = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 20.0, "tctl_limit": 80.0 });
+        assert!(super::core_limits_verified(&complete, 25, 80));
+        assert!(!super::core_limits_verified(&missing, 25, 80));
+        assert!(!super::core_limits_verified(&mismatched, 25, 80));
+    }
+
+    #[test]
+    fn telemetry_availability_does_not_require_every_optional_sensor() {
+        assert!(super::has_usable_telemetry(Some(62.0), None, None, None));
+        assert!(super::has_usable_telemetry(None, Some(18.0), None, None));
+        assert!(super::has_usable_telemetry(None, None, None, Some(12.0)));
+        assert!(!super::has_usable_telemetry(None, None, None, None));
+        assert!(!super::has_usable_telemetry(Some(f64::NAN), None, None, None));
     }
 
     #[test]
