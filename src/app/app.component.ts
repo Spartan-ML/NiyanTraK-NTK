@@ -50,6 +50,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
       <app-warning-modal *ngIf="showWarningModal" [systemInfo]="systemInfo" (accepted)="onWarningAccepted()" (exit)="onWarningExit()"></app-warning-modal>
       <div class="app-shell">
         <app-top-bar [statusText]="statusPillText" [activeProfileLabel]="activeProfileLabel" [activeToast]="activeToast" [cpuName]="cpuName" [unsavedChanges]="fanCurveDirty" [isAboutPage]="activePage === 'about'" (back)="changePage('quick')"></app-top-bar>
+        <div class="power-transition-warning" *ngIf="cpuLimits?.applied_limits_match === false">Firmware-reported CPU limits no longer match the last verified settings while on {{ cpuLimits?.power_source === 'battery' ? 'battery power' : cpuLimits?.power_source === 'ac' ? 'AC power' : 'the current power state' }}. No automatic reapplication has been performed.</div>
         <div class="main-container">
           <app-nav-rail [activePage]="activePage" [stressActive]="stressActive" (pageChange)="changePage($event)" (toggleWidget)="toggleWidget()"></app-nav-rail>
           <main class="main-frame-body">
@@ -89,6 +90,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
   styles: [`
     :host{display:block;width:100%;height:100%;min-height:0}
     .app-shell{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;overflow:hidden;background:var(--ntk-color-canvas);color:var(--ntk-color-text-primary);font-family:var(--ntk-font-sans);font-size:var(--ntk-text-sm)}
+    .power-transition-warning{padding:10px 16px;border-bottom:1px solid var(--ntk-color-warning);background:var(--ntk-color-warning-soft);color:var(--ntk-color-text-primary);font-size:var(--ntk-text-xs);line-height:1.5}
     .main-container{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
     .main-frame-body{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ntk-color-canvas)}
     .viewport{flex:1;min-height:0;min-width:0;overflow:auto;padding:var(--ntk-space-8);scrollbar-gutter:stable;container-type:inline-size;container-name:app-viewport}
