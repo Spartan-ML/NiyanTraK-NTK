@@ -231,7 +231,6 @@ pub struct SmartFanState {
     pub has_applied: bool,
 }
 
-
 pub fn interpolate_fan_level(temp: f64, points: &[FanCurvePoint]) -> u32 {
     if points.is_empty() {
         return 30; // default fallback
