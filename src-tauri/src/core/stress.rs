@@ -8,7 +8,11 @@ const MAX_STRESS_DURATION_SECS: u64 = 30 * 60;
 const CPU_ABORT_TEMP_C: f64 = 95.0;
 const APU_SKIN_ABORT_TEMP_C: f64 = 56.0;
 
-fn resolve_worker_count(duration_secs: u64, intensity: &str, available_cores: usize) -> Result<usize, String> {
+fn resolve_worker_count(
+    duration_secs: u64,
+    intensity: &str,
+    available_cores: usize,
+) -> Result<usize, String> {
     if duration_secs == 0 || duration_secs > MAX_STRESS_DURATION_SECS {
         return Err(format!(
             "Stress-test duration must be between 1 and {} seconds.",
@@ -31,10 +35,15 @@ fn resolve_worker_count(duration_secs: u64, intensity: &str, available_cores: us
 fn read_thermal_status() -> Result<(f64, Option<f64>), String> {
     let response = crate::core::ryzen_adj::get_cpu_status();
     if !response.success {
-        return Err(format!("CPU temperature telemetry unavailable: {}", response.message));
+        return Err(format!(
+            "CPU temperature telemetry unavailable: {}",
+            response.message
+        ));
     }
 
-    let data = response.data.ok_or_else(|| "CPU temperature telemetry returned no data.".to_string())?;
+    let data = response
+        .data
+        .ok_or_else(|| "CPU temperature telemetry returned no data.".to_string())?;
     let cpu_temp = data
         .get("tctl_value")
         .and_then(serde_json::Value::as_f64)
@@ -70,11 +79,14 @@ pub fn start_cpu_stress(duration_secs: u64, intensity: String) -> Result<bool, S
 
     // Do not start a load test unless the safety monitor can read a valid CPU temperature.
     let (cpu_temp, skin_temp) = read_thermal_status()?;
-    if cpu_temp >= CPU_ABORT_TEMP_C || skin_temp.map_or(false, |temp| temp >= APU_SKIN_ABORT_TEMP_C) {
+    if cpu_temp >= CPU_ABORT_TEMP_C || skin_temp.map_or(false, |temp| temp >= APU_SKIN_ABORT_TEMP_C)
+    {
         return Err(format!(
             "Stress test cannot start: temperature is already too high (CPU {:.1}°C{}).",
             cpu_temp,
-            skin_temp.map(|temp| format!(", APU skin {:.1}°C", temp)).unwrap_or_default()
+            skin_temp
+                .map(|temp| format!(", APU skin {:.1}°C", temp))
+                .unwrap_or_default()
         ));
     }
 
@@ -115,12 +127,18 @@ pub fn start_cpu_stress(duration_secs: u64, intensity: String) -> Result<bool, S
             match read_thermal_status() {
                 Ok((cpu_temp, skin_temp)) => {
                     if cpu_temp >= CPU_ABORT_TEMP_C {
-                        stop_with_reason(&format!("CPU temperature reached {:.1}°C (limit {:.1}°C)", cpu_temp, CPU_ABORT_TEMP_C));
+                        stop_with_reason(&format!(
+                            "CPU temperature reached {:.1}°C (limit {:.1}°C)",
+                            cpu_temp, CPU_ABORT_TEMP_C
+                        ));
                         break;
                     }
                     if let Some(temp) = skin_temp {
                         if temp >= APU_SKIN_ABORT_TEMP_C {
-                            stop_with_reason(&format!("APU skin temperature reached {:.1}°C (limit {:.1}°C)", temp, APU_SKIN_ABORT_TEMP_C));
+                            stop_with_reason(&format!(
+                                "APU skin temperature reached {:.1}°C (limit {:.1}°C)",
+                                temp, APU_SKIN_ABORT_TEMP_C
+                            ));
                             break;
                         }
                     }

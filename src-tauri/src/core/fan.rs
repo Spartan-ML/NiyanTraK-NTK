@@ -39,7 +39,10 @@ pub fn apply_fan_mode(mode: &str) -> Result<String, String> {
     // Resolve the script relative to the installed executable first.
     let script_path = std::env::current_exe()
         .ok()
-        .and_then(|path| path.parent().map(|dir| dir.join("resources").join("OmenHwCtl.ps1")))
+        .and_then(|path| {
+            path.parent()
+                .map(|dir| dir.join("resources").join("OmenHwCtl.ps1"))
+        })
         .filter(|path| path.exists())
         .or_else(|| {
             let dev_path = std::path::Path::new("resources").join("OmenHwCtl.ps1");
@@ -47,25 +50,28 @@ pub fn apply_fan_mode(mode: &str) -> Result<String, String> {
         })
         .unwrap_or_else(|| std::path::PathBuf::from("OmenHwCtl.ps1"));
 
-    match crate::core::ps_session::run_script(
-        &script_path,
-        &["-SetFanLevel", level.as_str()],
-    ) {
+    match crate::core::ps_session::run_script(&script_path, &["-SetFanLevel", level.as_str()]) {
         Ok(output) if output.contains("+ OK") && !output.contains("- Failed:") => {
             crate::core::logger::add_log(&format!(
                 "Fan Mode - Applied Level [{}], Mode [{}], output: {}",
-                level, mode, output.trim()
+                level,
+                mode,
+                output.trim()
             ));
             Ok(output)
         }
         Ok(output) => {
-            let message = if let Some(error) = output.lines().find(|line| line.contains("- Failed:")) {
-                error.trim().to_string()
-            } else if output.trim().is_empty() {
-                "Fan controller returned no confirmation.".to_string()
-            } else {
-                format!("Fan controller did not confirm the requested change: {}", output.trim())
-            };
+            let message =
+                if let Some(error) = output.lines().find(|line| line.contains("- Failed:")) {
+                    error.trim().to_string()
+                } else if output.trim().is_empty() {
+                    "Fan controller returned no confirmation.".to_string()
+                } else {
+                    format!(
+                        "Fan controller did not confirm the requested change: {}",
+                        output.trim()
+                    )
+                };
             crate::core::logger::add_log(&format!(
                 "Fan Mode - Failed Level [{}], Mode [{}]: {}",
                 level, mode, message
@@ -106,13 +112,34 @@ impl Default for SmartFanConfig {
         Self {
             enabled: false,
             points: vec![
-                FanCurvePoint { temp: 40.0, level: 9 },  // 1200 RPM
-                FanCurvePoint { temp: 50.0, level: 14 }, // 2000 RPM
-                FanCurvePoint { temp: 65.0, level: 19 }, // 2500 RPM (changed 60.0 to 65.0, removed 70.0 point per user request)
-                FanCurvePoint { temp: 75.0, level: 26 }, // 3800 RPM
-                FanCurvePoint { temp: 80.0, level: 29 }, // 4200 RPM
-                FanCurvePoint { temp: 85.0, level: 32 }, // 5000 RPM
-                FanCurvePoint { temp: 90.0, level: 39 }, // 5700 RPM
+                FanCurvePoint {
+                    temp: 40.0,
+                    level: 9,
+                }, // 1200 RPM
+                FanCurvePoint {
+                    temp: 50.0,
+                    level: 14,
+                }, // 2000 RPM
+                FanCurvePoint {
+                    temp: 65.0,
+                    level: 19,
+                }, // 2500 RPM (changed 60.0 to 65.0, removed 70.0 point per user request)
+                FanCurvePoint {
+                    temp: 75.0,
+                    level: 26,
+                }, // 3800 RPM
+                FanCurvePoint {
+                    temp: 80.0,
+                    level: 29,
+                }, // 4200 RPM
+                FanCurvePoint {
+                    temp: 85.0,
+                    level: 32,
+                }, // 5000 RPM
+                FanCurvePoint {
+                    temp: 90.0,
+                    level: 39,
+                }, // 5700 RPM
             ],
             // hysteresis_temp: 3.0,
             instant_spool_temp: 85.0,
@@ -128,8 +155,7 @@ pub fn validate_smart_fan_config(config: &SmartFanConfig) -> Result<(), String> 
         return Err("Fan curve must contain between 3 and 8 points.".to_string());
     }
 
-    if !config.instant_spool_temp.is_finite()
-        || !(70.0..=95.0).contains(&config.instant_spool_temp)
+    if !config.instant_spool_temp.is_finite() || !(70.0..=95.0).contains(&config.instant_spool_temp)
     {
         return Err("Instant spool temperature must be between 70°C and 95°C.".to_string());
     }
@@ -150,7 +176,9 @@ pub fn validate_smart_fan_config(config: &SmartFanConfig) -> Result<(), String> 
 
         if let Some(previous) = previous_temp {
             if point.temp <= previous {
-                return Err("Fan curve temperatures must be unique and strictly increasing.".to_string());
+                return Err(
+                    "Fan curve temperatures must be unique and strictly increasing.".to_string(),
+                );
             }
         }
         previous_temp = Some(point.temp);
@@ -221,7 +249,11 @@ pub fn interpolate_fan_level(temp: f64, points: &[FanCurvePoint]) -> u32 {
     }
 
     let mut sorted_points = points.to_vec();
-    sorted_points.sort_by(|a, b| a.temp.partial_cmp(&b.temp).unwrap_or(std::cmp::Ordering::Equal));
+    sorted_points.sort_by(|a, b| {
+        a.temp
+            .partial_cmp(&b.temp)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 
     // If temp is below the first point's temperature, run at the first point's level
     if temp < sorted_points[0].temp {
@@ -241,7 +273,11 @@ pub fn interpolate_fan_level(temp: f64, points: &[FanCurvePoint]) -> u32 {
     selected_level
 }
 
-pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -> (u32, f64, bool, bool) {
+pub fn process_smart_fan(
+    temp: f64,
+    skin_temp: f64,
+    state: &mut SmartFanState,
+) -> (u32, f64, bool, bool) {
     if !state.config.enabled {
         return (0, 0.0, false, false);
     }
@@ -260,12 +296,12 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
             state.temp_history.remove(0);
         }
 
-        let rolling_avg_temp = state.temp_history.iter().sum::<f64>()
-            / state.temp_history.len().max(1) as f64;
+        let rolling_avg_temp =
+            state.temp_history.iter().sum::<f64>() / state.temp_history.len().max(1) as f64;
         let min_lvl = if state.config.advanced { 0 } else { 8 };
         let raw_target_level = interpolate_fan_level(temp, &state.config.points).clamp(min_lvl, 39);
-        is_instant = temp > state.config.instant_spool_temp
-            && raw_target_level > state.last_applied_level;
+        is_instant =
+            temp > state.config.instant_spool_temp && raw_target_level > state.last_applied_level;
 
         if is_instant {
             temp
@@ -326,9 +362,13 @@ pub fn process_smart_fan(temp: f64, skin_temp: f64, state: &mut SmartFanState) -
         }
     }
 
-    (state.last_applied_level, decision_temp, is_instant, applied_change)
+    (
+        state.last_applied_level,
+        decision_temp,
+        is_instant,
+        applied_change,
+    )
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -372,7 +412,10 @@ mod tests {
     #[test]
     fn parses_supported_named_modes() {
         assert_eq!(parse_fan_mode("silent").unwrap(), ("19:19".to_string(), 19));
-        assert_eq!(parse_fan_mode("balanced").unwrap(), ("30:30".to_string(), 30));
+        assert_eq!(
+            parse_fan_mode("balanced").unwrap(),
+            ("30:30".to_string(), 30)
+        );
         assert_eq!(parse_fan_mode("high").unwrap(), ("34:34".to_string(), 34));
         assert_eq!(parse_fan_mode("max").unwrap(), ("39:39".to_string(), 39));
     }
