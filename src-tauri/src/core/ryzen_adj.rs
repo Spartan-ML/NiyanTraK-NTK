@@ -274,6 +274,14 @@ mod pawnio {
         (value.is_finite() && value >= 0.0).then_some(value)
     }
 
+    fn positive_sensor(value: Option<f64>) -> Option<f64> {
+        value.filter(|reading| reading.is_finite() && *reading > 0.0)
+    }
+
+    fn power_sensor(value: Option<f64>) -> Option<f64> {
+        value.filter(|reading| reading.is_finite())
+    }
+
     fn tctl_offsets(version: u32) -> Option<(usize, usize)> {
         match version {
             0x001E0001 | 0x001E0002 | 0x001E0003 | 0x001E0004 | 0x001E0005 | 0x001E000A | 0x001E0101 | 0x0064020C => Some((0x58, 0x5C)),
@@ -308,16 +316,22 @@ mod pawnio {
         let code = io.code_name;
         let smu_version = io.smu_version;
         let (version, values) = io.power_table()?;
-        let (tctl_limit_offset, tctl_value_offset) = tctl_offsets(version)
-            .ok_or_else(|| format!("Unsupported AMD PM table version 0x{version:08X}; CPU telemetry is unavailable for this model."))?;
-        let read_positive = |offset: usize, label: &str| -> Result<f64, String> {
-            float_at(&values, offset).filter(|value| *value > 0.0)
-                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
-        };
-        let read_power = |offset: usize, label: &str| -> Result<f64, String> {
-            float_at(&values, offset)
-                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
-        };
+        // PM-table fields are independently optional. A missing STAPM/PPT sensor
+        // must not suppress valid CPU temperature or other power telemetry.
+        let read_positive = |offset: usize| positive_sensor(float_at(&values, offset));
+        let read_power = |offset: usize| power_sensor(float_at(&values, offset));
+        let stapm_limit = read_positive(0x00);
+        let stapm_value = read_power(0x04);
+        let fast_limit = read_positive(0x08);
+        let fast_value = read_power(0x0C);
+        let slow_limit = read_positive(0x10);
+        let slow_value = read_power(0x14);
+        let temperature_offsets = tctl_offsets(version);
+        let tctl_limit = temperature_offsets.and_then(|(limit, _)| read_positive(limit));
+        let tctl_value = temperature_offsets.and_then(|(_, value)| read_positive(value));
+        let cpu_temperature_available = tctl_value.is_some();
+        let telemetry_available = cpu_temperature_available || fast_value.is_some()
+            || slow_value.is_some() || stapm_value.is_some();
         let timers = timer_offsets(version)
             .map(|(a, b)| (float_at(&values, a).unwrap_or(0.0), float_at(&values, b).unwrap_or(0.0)))
             .unwrap_or((0.0, 0.0));
@@ -339,18 +353,18 @@ mod pawnio {
             .unwrap_or((0.0, 0.0));
 
         Ok(json!({
-            "stapm_limit": read_positive(0x00, "STAPM limit")?,
+            "stapm_limit": stapm_limit,
             // Firmware ownership is determined by the write/readback result, not CPU family.
             "stapm_bios_controlled": false,
-            "stapm_value": read_power(0x04, "STAPM value")?,
-            "fast_limit": read_positive(0x08, "fast PPT limit")?,
-            "fast_value": read_power(0x0C, "fast PPT value")?,
-            "slow_limit": read_positive(0x10, "slow PPT limit")?,
-            "slow_value": read_power(0x14, "slow PPT value")?,
+            "stapm_value": stapm_value,
+            "fast_limit": fast_limit,
+            "fast_value": fast_value,
+            "slow_limit": slow_limit,
+            "slow_value": slow_value,
             "stapm_time": timers.0,
             "slow_time": timers.1,
-            "tctl_limit": read_positive(tctl_limit_offset, "CPU temperature limit")?,
-            "tctl_value": read_positive(tctl_value_offset, "CPU temperature")?,
+            "tctl_limit": tctl_limit,
+            "tctl_value": tctl_value,
             "apu_skin_limit": apu_limit,
             "apu_skin_value": apu_value,
             "dgpu_skin_limit": dgpu_limit,
@@ -362,7 +376,8 @@ mod pawnio {
             "cpu_code_name": code,
             "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33),
             "pm_table_version": version,
-            "telemetry_available": true
+            "cpu_temperature_available": cpu_temperature_available,
+            "telemetry_available": telemetry_available
         }))
         })
     }
@@ -440,6 +455,20 @@ mod pawnio {
         #[test]
         fn zero_current_power_is_a_valid_sensor_reading() {
             assert_eq!(float_at(&[0.0], 0), Some(0.0));
+            assert_eq!(power_sensor(float_at(&[0.0], 0)), Some(0.0));
+        }
+
+        #[test]
+        fn missing_optional_sensors_do_not_become_zero_readings() {
+            assert_eq!(positive_sensor(None), None);
+            assert_eq!(power_sensor(None), None);
+            assert_eq!(positive_sensor(float_at(&[0.0], 0)), None);
+        }
+
+        #[test]
+        fn invalid_sensor_values_are_unavailable() {
+            assert_eq!(positive_sensor(Some(f64::NAN)), None);
+            assert_eq!(power_sensor(Some(f64::INFINITY)), None);
         }
     }
 

@@ -516,8 +516,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const res = await this.ryzenService.getStatus();
     if (res.success && res.data) {
       this.cpuTuningSupported = res.data.power_tuning_supported === true;
-      this.smartFanSupported = res.data.telemetry_available === true;
-      this.stressTestingSupported = res.data.telemetry_available === true;
+      this.smartFanSupported = res.data.cpu_temperature_available === true;
+      this.stressTestingSupported = res.data.cpu_temperature_available === true;
       this.cpuLimits = res.data;
       this.cpuErrorMsg = '';
       if (this.cpuLimits.smart_fan_enabled && this.cpuLimits.smart_fan_active_level !== undefined) {
