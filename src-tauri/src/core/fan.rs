@@ -221,6 +221,7 @@ fn apply_thermal_safety_override(target_level: u32, cpu_temp: f64, skin_temp: f6
     }
 }
 
+#[derive(Default)]
 pub struct SmartFanState {
     pub config: SmartFanConfig,
     pub temp_history: Vec<f64>,
@@ -230,18 +231,6 @@ pub struct SmartFanState {
     pub has_applied: bool,
 }
 
-impl Default for SmartFanState {
-    fn default() -> Self {
-        Self {
-            config: SmartFanConfig::default(),
-            temp_history: Vec::new(),
-            last_applied_level: 0,
-            manual_target_level: 0,
-            last_applied_time: 0,
-            has_applied: false,
-        }
-    }
-}
 
 pub fn interpolate_fan_level(temp: f64, points: &[FanCurvePoint]) -> u32 {
     if points.is_empty() {
@@ -403,8 +392,10 @@ mod tests {
         config.points[0].level = 7;
         assert!(validate_smart_fan_config(&config).is_err());
 
-        let mut config = SmartFanConfig::default();
-        config.advanced = true;
+        let mut config = SmartFanConfig {
+            advanced: true,
+            ..SmartFanConfig::default()
+        };
         config.points[0].level = 0;
         assert!(validate_smart_fan_config(&config).is_ok());
     }
