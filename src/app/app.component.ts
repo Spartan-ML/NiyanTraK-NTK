@@ -166,6 +166,9 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // Stress state
   stressActive = false;
+  stressStatusKnown = false;
+  stressStatusError = '';
+  private stressStatusErrorNotified = false;
   stressDuration = 0;
   stressTotal = 60;
   stressSelectedDuration = 60;
@@ -935,23 +938,49 @@ export class AppComponent implements OnInit, OnDestroy {
   private startStressStatusTimer() {
     if (this.stressTimerInterval) clearInterval(this.stressTimerInterval);
     this.stressTimerInterval = setInterval(async () => {
-      this.stressDuration++;
-      const active = await this.ryzenService.getStressStatus();
-      this.stressActive = active;
-      if (!active && this.stressTimerInterval) {
-        clearInterval(this.stressTimerInterval);
-        this.stressTimerInterval = null;
-        this.showToast('Stress test finished or was stopped by thermal safety.', 'info');
+      try {
+        const active = await this.ryzenService.getStressStatus();
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        this.stressActive = active;
+
+        if (active) {
+          this.stressDuration++;
+        } else if (this.stressTimerInterval) {
+          clearInterval(this.stressTimerInterval);
+          this.stressTimerInterval = null;
+          this.showToast('Stress test finished or was stopped by thermal safety.', 'info');
+        }
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        if (!this.stressStatusErrorNotified) {
+          this.showToast(`Unable to confirm stress-test status. The Stop control remains available: ${String(error)}`, 'error');
+          this.stressStatusErrorNotified = true;
+        }
+        // Preserve the last known active state and keep polling; a query failure
+        // is not evidence that the backend stopped the workload.
       }
     }, 1000);
   }
 
   async checkStressStatus() {
-    const active = await this.ryzenService.getStressStatus();
-    this.stressActive = active;
-    if (active && !this.stressTimerInterval) {
-      this.stressDuration = 0;
-      this.startStressStatusTimer();
+    try {
+      const active = await this.ryzenService.getStressStatus();
+      this.stressStatusKnown = true;
+      this.stressStatusError = '';
+      this.stressStatusErrorNotified = false;
+      this.stressActive = active;
+      if (active && !this.stressTimerInterval) {
+        this.stressDuration = 0;
+        this.startStressStatusTimer();
+      }
+    } catch (error) {
+      this.stressStatusKnown = false;
+      this.stressStatusError = String(error);
+      console.error('[Stress Test] Initial status is unknown:', error);
+      this.showToast(`Unable to query stress-test status: ${String(error)}`, 'error');
     }
   }
 
@@ -960,20 +989,39 @@ export class AppComponent implements OnInit, OnDestroy {
       this.showToast('CPU stress testing requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
       return;
     }
+
     if (this.stressActive) {
-      const active = await this.ryzenService.stopCpuStress();
-      this.stressActive = active;
-      if (this.stressTimerInterval) { clearInterval(this.stressTimerInterval); this.stressTimerInterval = null; }
-      this.showToast('Stress test terminated.', 'info');
+      try {
+        await this.ryzenService.stopCpuStress();
+        this.stressActive = false;
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        if (this.stressTimerInterval) { clearInterval(this.stressTimerInterval); this.stressTimerInterval = null; }
+        this.showToast('Stress test stopped.', 'info');
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        this.showToast(`Failed to stop stress test: ${String(error)}. Its status is unknown; retry Stop.`, 'error');
+      }
     } else {
-      const active = await this.ryzenService.startCpuStress(this.stressSelectedDuration, this.stressSelectedIntensity);
-      this.stressActive = active;
-      if (active) {
-        this.stressDuration = 0;
-        this.startStressStatusTimer();
-        this.showToast(`Stress test started — ${this.stressTotal}s at ${this.stressSelectedIntensity}`, 'success');
-      } else {
-        this.showToast('Failed to start stress test. Check CPU temperature and RyzenAdj telemetry.', 'error');
+      try {
+        const active = await this.ryzenService.startCpuStress(this.stressSelectedDuration, this.stressSelectedIntensity);
+        this.stressActive = active;
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        if (active) {
+          this.stressDuration = 0;
+          this.startStressStatusTimer();
+          this.showToast(`Stress test started — ${this.stressTotal}s at ${this.stressSelectedIntensity}`, 'success');
+        } else {
+          this.showToast('The backend did not start the stress test.', 'error');
+        }
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        this.showToast(`Failed to start stress test: ${String(error)}`, 'error');
       }
     }
   }

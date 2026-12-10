@@ -124,7 +124,7 @@ export class RyzenService {
       return await invoke<boolean>('start_cpu_stress', { durationSecs, intensity });
     } catch (err) {
       console.error('[RyzenService] Failed to start CPU Stress Test:', err);
-      return false;
+      throw err;
     }
   }
 
@@ -133,7 +133,7 @@ export class RyzenService {
       return await invoke<boolean>('stop_cpu_stress');
     } catch (err) {
       console.error('[RyzenService] Failed to stop CPU Stress Test:', err);
-      return false;
+      throw err;
     }
   }
 
@@ -142,7 +142,7 @@ export class RyzenService {
       return await invoke<boolean>('get_stress_status');
     } catch (err) {
       console.error('[RyzenService] Failed to query CPU Stress status:', err);
-      return false;
+      throw err;
     }
   }
 
