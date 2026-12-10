@@ -40,13 +40,13 @@ fn annotate_power_state(data: &mut serde_json::Value) {
     let source = current_power_source();
     let expected = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None))
         .lock().ok().and_then(|limits| *limits);
+    let matches = expected.map(|limits| applied_limits_match(data, limits));
     if let Some(object) = data.as_object_mut() {
         object.insert("power_source".into(), serde_json::Value::String(source.into()));
         object.insert("last_applied_power_limit_w".into(), expected
             .map(|limits| serde_json::Value::from(limits.watts)).unwrap_or(serde_json::Value::Null));
         object.insert("last_applied_temperature_limit_c".into(), expected
             .map(|limits| serde_json::Value::from(limits.temperature)).unwrap_or(serde_json::Value::Null));
-        let matches = expected.map(|limits| applied_limits_match(data, limits));
         object.insert("applied_limits_match".into(), matches
             .map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null));
     }
