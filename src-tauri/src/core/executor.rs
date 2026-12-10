@@ -18,10 +18,7 @@ pub fn apply_profile(profile: Profile) -> Result<String, String> {
         return Err(message);
     }
 
-    let result = format!(
-        "Profile '{}' applied: CPU power limit {}W, temperature limit {}°C. Fan control remains governed by the selected fan mode.",
-        profile.name, profile.power_limit_w, profile.temp_limit_c
-    );
+    let result = format!("Profile '{}' applied: {}", profile.name, response.message);
     crate::core::logger::add_log(&result);
     Ok(result)
 }
