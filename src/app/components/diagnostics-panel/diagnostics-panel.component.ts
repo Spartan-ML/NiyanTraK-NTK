@@ -5,7 +5,7 @@ export interface DiagnosticsData {
   stapm_limit?: number | null;
   fast_limit?: number | null;
   slow_limit?: number | null;
-  tctl_temp?: number | null;
+  tctl_limit?: number | null;
   apu_skin_temp?: number;
   stdout?: string;
   stderr?: string;
@@ -49,7 +49,7 @@ export interface DiagnosticsData {
 
         <article class="metric-card">
           <div class="metric-heading"><span>Thermal threshold</span><span class="metric-unit">TEMPERATURE</span></div>
-          <div class="metric-value">{{ formatValue(data?.tctl_temp, '°C') }}</div>
+          <div class="metric-value">{{ formatValue(data?.tctl_limit, '°C') }}</div>
           <p class="metric-caption">Reported Tctl threshold</p>
         </article>
       </div>
