@@ -2,10 +2,10 @@ import { Component, Input } from '@angular/core';
 import { CommonModule } from '@angular/common';
 
 export interface DiagnosticsData {
-  stapm_limit?: number;
-  fast_limit?: number;
-  slow_limit?: number;
-  tctl_temp?: number;
+  stapm_limit?: number | null;
+  fast_limit?: number | null;
+  slow_limit?: number | null;
+  tctl_limit?: number | null;
   apu_skin_temp?: number;
   stdout?: string;
   stderr?: string;
@@ -49,7 +49,7 @@ export interface DiagnosticsData {
 
         <article class="metric-card">
           <div class="metric-heading"><span>Thermal threshold</span><span class="metric-unit">TEMPERATURE</span></div>
-          <div class="metric-value">{{ formatValue(data?.tctl_temp, '°C') }}</div>
+          <div class="metric-value">{{ formatValue(data?.tctl_limit, '°C') }}</div>
           <p class="metric-caption">Reported Tctl threshold</p>
         </article>
       </div>
@@ -87,7 +87,7 @@ export interface DiagnosticsData {
 export class DiagnosticsPanelComponent {
   @Input() data: DiagnosticsData | null = null;
 
-  formatValue(value: number | undefined, unit: string): string {
+  formatValue(value: number | null | undefined, unit: string): string {
     return typeof value === 'number' && Number.isFinite(value)
       ? `${value.toFixed(1)}${unit}`
       : 'Unavailable';

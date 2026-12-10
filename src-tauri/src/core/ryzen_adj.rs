@@ -2,6 +2,57 @@ use serde_json::json;
 use std::process::Command;
 use std::sync::OnceLock;
 
+#[derive(Clone, Copy)]
+struct AppliedCpuLimits { watts: u32, temperature: u32 }
+
+static LAST_APPLIED_CPU_LIMITS: OnceLock<std::sync::Mutex<Option<AppliedCpuLimits>>> = OnceLock::new();
+
+#[cfg(windows)]
+fn current_power_source() -> &'static str {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" { fn GetSystemPowerStatus(status: *mut SystemPowerStatus) -> i32; }
+    let mut status = SystemPowerStatus { ac_line_status: 255, battery_flag: 255,
+        battery_life_percent: 255, system_status_flag: 0,
+        battery_life_time: u32::MAX, battery_full_life_time: u32::MAX };
+    if unsafe { GetSystemPowerStatus(&mut status) } == 0 { return "unknown"; }
+    match status.ac_line_status { 0 => "battery", 1 => "ac", _ => "unknown" }
+}
+
+#[cfg(not(windows))]
+fn current_power_source() -> &'static str { "unknown" }
+
+fn applied_limits_match(data: &serde_json::Value, expected: AppliedCpuLimits) -> bool {
+    limit_matches(data.get("fast_limit").and_then(serde_json::Value::as_f64), expected.watts as f64)
+        && limit_matches(data.get("slow_limit").and_then(serde_json::Value::as_f64), expected.watts as f64)
+        && limit_matches(data.get("tctl_limit").and_then(serde_json::Value::as_f64), expected.temperature as f64)
+}
+
+fn annotate_power_state(data: &mut serde_json::Value) {
+    let source = current_power_source();
+    let expected = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None))
+        .lock().ok().and_then(|limits| *limits);
+    let matches = expected.map(|limits| applied_limits_match(data, limits));
+    if let Some(object) = data.as_object_mut() {
+        object.insert("power_source".into(), serde_json::Value::String(source.into()));
+        object.insert("last_applied_power_limit_w".into(), expected
+            .map(|limits| serde_json::Value::from(limits.watts)).unwrap_or(serde_json::Value::Null));
+        object.insert("last_applied_temperature_limit_c".into(), expected
+            .map(|limits| serde_json::Value::from(limits.temperature)).unwrap_or(serde_json::Value::Null));
+        object.insert("applied_limits_match".into(), matches
+            .map(serde_json::Value::Bool).unwrap_or(serde_json::Value::Null));
+    }
+}
+
+
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -18,6 +69,45 @@ fn unavailable(message: impl Into<String>) -> RyzenAdjResponse {
         message: message.into(),
         data: Some(json!({ "telemetry_available": false })),
     }
+}
+
+#[derive(Debug)]
+struct LimitWriteOutcome {
+    stapm_command_succeeded: bool,
+    stapm_error: Option<String>,
+}
+
+fn limit_matches(actual: Option<f64>, expected: f64) -> bool {
+    actual.map(|value| value.is_finite() && (value - expected).abs() <= 1.0) == Some(true)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StapmWriteStatus { Verified, Rejected, Unverified }
+
+fn resolve_stapm_status(actual: Option<f64>, expected: f64, command_succeeded: bool) -> StapmWriteStatus {
+    if limit_matches(actual, expected) {
+        StapmWriteStatus::Verified
+    } else if command_succeeded {
+        StapmWriteStatus::Unverified
+    } else {
+        StapmWriteStatus::Rejected
+    }
+}
+
+fn core_limits_verified(data: &serde_json::Value, watts: u32, temperature: u32) -> bool {
+    [
+        ("fast_limit", watts as f64),
+        ("slow_limit", watts as f64),
+        ("tctl_limit", temperature as f64),
+    ].iter().all(|(key, expected)| {
+        limit_matches(data.get(*key).and_then(serde_json::Value::as_f64), *expected)
+    })
+}
+
+fn has_usable_telemetry(cpu_temperature: Option<f64>, fast_power: Option<f64>,
+    slow_power: Option<f64>, stapm_power: Option<f64>) -> bool {
+    [cpu_temperature, fast_power, slow_power, stapm_power]
+        .iter().any(|value| value.map(|v| v.is_finite()).unwrap_or(false))
 }
 
 #[cfg(windows)]
@@ -264,6 +354,14 @@ mod pawnio {
         (value.is_finite() && value >= 0.0).then_some(value)
     }
 
+    fn positive_sensor(value: Option<f64>) -> Option<f64> {
+        value.filter(|reading| reading.is_finite() && *reading > 0.0)
+    }
+
+    fn power_sensor(value: Option<f64>) -> Option<f64> {
+        value.filter(|reading| reading.is_finite())
+    }
+
     fn tctl_offsets(version: u32) -> Option<(usize, usize)> {
         match version {
             0x001E0001 | 0x001E0002 | 0x001E0003 | 0x001E0004 | 0x001E0005 | 0x001E000A | 0x001E0101 | 0x0064020C => Some((0x58, 0x5C)),
@@ -298,26 +396,32 @@ mod pawnio {
         let code = io.code_name;
         let smu_version = io.smu_version;
         let (version, values) = io.power_table()?;
-        let (tctl_limit_offset, tctl_value_offset) = tctl_offsets(version)
-            .ok_or_else(|| format!("Unsupported AMD PM table version 0x{version:08X}; CPU telemetry is unavailable for this model."))?;
-        let read_positive = |offset: usize, label: &str| -> Result<f64, String> {
-            float_at(&values, offset).filter(|value| *value > 0.0)
-                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
-        };
-        let read_power = |offset: usize, label: &str| -> Result<f64, String> {
-            float_at(&values, offset)
-                .ok_or_else(|| format!("AMD PM table did not provide a valid {label} value."))
-        };
+        // PM-table fields are independently optional. A missing STAPM/PPT sensor
+        // must not suppress valid CPU temperature or other power telemetry.
+        let read_positive = |offset: usize| positive_sensor(float_at(&values, offset));
+        let read_power = |offset: usize| power_sensor(float_at(&values, offset));
+        let stapm_limit = read_positive(0x00);
+        let stapm_value = read_power(0x04);
+        let fast_limit = read_positive(0x08);
+        let fast_value = read_power(0x0C);
+        let slow_limit = read_positive(0x10);
+        let slow_value = read_power(0x14);
+        let temperature_offsets = tctl_offsets(version);
+        let tctl_limit = temperature_offsets.and_then(|(limit, _)| read_positive(limit));
+        let tctl_value = temperature_offsets.and_then(|(_, value)| read_positive(value));
+        let cpu_temperature_available = tctl_value.is_some();
+        let telemetry_available = cpu_temperature_available || fast_value.is_some()
+            || slow_value.is_some() || stapm_value.is_some();
         let timers = timer_offsets(version)
-            .map(|(a, b)| (float_at(&values, a).unwrap_or(0.0), float_at(&values, b).unwrap_or(0.0)))
-            .unwrap_or((0.0, 0.0));
+            .map(|(a, b)| (float_at(&values, a), float_at(&values, b)))
+            .unwrap_or((None, None));
         let apu_skin_supported = matches!(version,
             0x00370000..=0x00370005 | 0x003F0000 | 0x00400001..=0x00400005 |
             0x00450004..=0x00450005 | 0x004C0006..=0x004C0009 |
             0x005D0008..=0x005D000B | 0x0064020C);
         let (apu_limit, apu_value) = if apu_skin_supported {
-            (float_at(&values, 0x58).unwrap_or(0.0), float_at(&values, 0x5C).unwrap_or(0.0))
-        } else { (0.0, 0.0) };
+            (float_at(&values, 0x58), float_at(&values, 0x5C))
+        } else { (None, None) };
         let dgpu_offsets = match version {
             0x005D0008 | 0x005D0009 | 0x005D000B => Some((0x68, 0x6C)),
             0x00370000..=0x00370005 | 0x00400001..=0x00400005 |
@@ -325,21 +429,22 @@ mod pawnio {
             _ => None,
         };
         let (dgpu_limit, dgpu_value) = dgpu_offsets
-            .map(|(limit, value)| (float_at(&values, limit).unwrap_or(0.0), float_at(&values, value).unwrap_or(0.0)))
-            .unwrap_or((0.0, 0.0));
+            .map(|(limit, value)| (float_at(&values, limit), float_at(&values, value)))
+            .unwrap_or((None, None));
 
         Ok(json!({
-            "stapm_limit": read_positive(0x00, "STAPM limit")?,
-            "stapm_bios_controlled": code == 30,
-            "stapm_value": read_power(0x04, "STAPM value")?,
-            "fast_limit": read_positive(0x08, "fast PPT limit")?,
-            "fast_value": read_power(0x0C, "fast PPT value")?,
-            "slow_limit": read_positive(0x10, "slow PPT limit")?,
-            "slow_value": read_power(0x14, "slow PPT value")?,
+            "stapm_limit": stapm_limit,
+            // Firmware ownership is determined by the write/readback result, not CPU family.
+            "stapm_bios_controlled": false,
+            "stapm_value": stapm_value,
+            "fast_limit": fast_limit,
+            "fast_value": fast_value,
+            "slow_limit": slow_limit,
+            "slow_value": slow_value,
             "stapm_time": timers.0,
             "slow_time": timers.1,
-            "tctl_limit": read_positive(tctl_limit_offset, "CPU temperature limit")?,
-            "tctl_value": read_positive(tctl_value_offset, "CPU temperature")?,
+            "tctl_limit": tctl_limit,
+            "tctl_value": tctl_value,
             "apu_skin_limit": apu_limit,
             "apu_skin_value": apu_value,
             "dgpu_skin_limit": dgpu_limit,
@@ -351,12 +456,13 @@ mod pawnio {
             "cpu_code_name": code,
             "power_tuning_supported": matches!(code, 1 | 2 | 6 | 7 | 10 | 12 | 13 | 15 | 22 | 23 | 24 | 25 | 28 | 30 | 31 | 32 | 33),
             "pm_table_version": version,
-            "telemetry_available": true
+            "cpu_temperature_available": cpu_temperature_available,
+            "telemetry_available": telemetry_available
         }))
         })
     }
 
-    pub fn set_limits(watts: u32, temperature: u32, skin_temperature: u32) -> Result<(), String> {
+    pub fn set_limits(watts: u32, temperature: u32, skin_temperature: u32) -> Result<super::LimitWriteOutcome, String> {
         with_instance(|io| {
         let code = io.code_name;
         if mp1_mailbox(code).is_none() {
@@ -373,30 +479,34 @@ mod pawnio {
             _ => return Err(format!("CPU code name {code} is not supported for power tuning.")),
         };
         let power = watts * 1_000;
-        if let Err(error) = io.send_mp1(stapm, power) {
-            if code == 30 {
-                // HP Hawk Point firmware commonly locks STAPM independently of Fast/Slow PPT.
-                // Try the PSMU path, but do not block the independently adjustable limits.
-                if let Err(fallback) = io.send_psmu(0x31, power) {
-                    crate::core::logger::add_log(&format!(
-                        "PawnIO: Hawk Point STAPM remains firmware controlled (MP1: {error}; PSMU: {fallback})."
-                    ));
-                }
-            } else if matches!(code, 2 | 6 | 7 | 15 | 28) {
-                return Err(format!("STAPM command failed: {error}"));
-            } else {
-                io.send_psmu(0x31, power).map_err(|fallback| {
-                    format!("STAPM command failed through MP1 ({error}) and PSMU fallback ({fallback}).")
-                })?;
+        let stapm_result = match io.send_mp1(stapm, power) {
+            Ok(()) => Ok(()),
+            Err(mp1_error) if matches!(code, 2 | 6 | 7 | 15 | 28) => {
+                Err(format!("MP1 STAPM write was rejected: {mp1_error}"))
             }
-        }
+            Err(mp1_error) => match io.send_psmu(0x31, power) {
+                Ok(()) => Ok(()),
+                Err(psmu_error) => Err(format!(
+                    "STAPM write failed through MP1 ({mp1_error}) and PSMU fallback ({psmu_error})."
+                )),
+            },
+        };
+        let (stapm_command_succeeded, stapm_error) = match stapm_result {
+            Ok(()) => (true, None),
+            Err(error) => {
+                crate::core::logger::add_log(&format!(
+                    "PawnIO: {error} Continuing with independent Fast PPT, Slow PPT, and Tctl writes."
+                ));
+                (false, Some(error))
+            }
+        };
         io.send_mp1(fast, power)?;
         io.send_mp1(slow, power)?;
         io.send_mp1(tctl, temperature)?;
         if let Some(command) = skin {
             io.send_mp1(command, skin_temperature.saturating_mul(256))?;
         }
-        Ok(())
+        Ok(super::LimitWriteOutcome { stapm_command_succeeded, stapm_error })
         })
     }
     #[cfg(test)]
@@ -425,6 +535,20 @@ mod pawnio {
         #[test]
         fn zero_current_power_is_a_valid_sensor_reading() {
             assert_eq!(float_at(&[0.0], 0), Some(0.0));
+            assert_eq!(power_sensor(float_at(&[0.0], 0)), Some(0.0));
+        }
+
+        #[test]
+        fn missing_optional_sensors_do_not_become_zero_readings() {
+            assert_eq!(positive_sensor(None), None);
+            assert_eq!(power_sensor(None), None);
+            assert_eq!(positive_sensor(float_at(&[0.0], 0)), None);
+        }
+
+        #[test]
+        fn invalid_sensor_values_are_unavailable() {
+            assert_eq!(positive_sensor(Some(f64::NAN)), None);
+            assert_eq!(power_sensor(Some(f64::INFINITY)), None);
         }
     }
 
@@ -452,10 +576,14 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
     let temperature = temperature.clamp(50, 95);
     let skin = match watts { 0..=20 => 40, 21..=40 => 48, _ => 56 };
     let applied = with_backend(|| {
-        #[cfg(windows)] { pawnio::set_limits(watts, temperature, skin) }
-        #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
+        #[cfg(windows)] { pawnio::set_limits(watts, temperature, skin).map(Some) }
+        #[cfg(not(windows))] { Err::<Option<LimitWriteOutcome>, String>("PawnIO CPU hardware access is available only on Windows.".to_string()) }
     });
-    if let Err(error) = applied { return unavailable(format!("PawnIO could not apply CPU limits: {error}")); }
+    let write_outcome = match applied {
+        Ok(Some(outcome)) => outcome,
+        Ok(None) => return unavailable("CPU limit write outcome was unavailable."),
+        Err(error) => return unavailable(format!("PawnIO could not apply CPU limits: {error}")),
+    };
 
     let status = get_cpu_status();
     if !status.success {
@@ -466,36 +594,40 @@ pub fn set_custom_limits(watts: u32, temperature: u32) -> RyzenAdjResponse {
         };
     }
     let data = status.data.as_ref().unwrap();
-    let code = data.get("cpu_code_name").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    let mut checks = vec![
-        ("fast_limit", watts as f64),
-        ("slow_limit", watts as f64),
-        ("tctl_limit", temperature as f64),
-    ];
-    // HP Hawk Point systems may expose STAPM as a firmware-controlled fixed ceiling.
-    if code != 30 {
-        checks.insert(0, ("stapm_limit", watts as f64));
+    if !core_limits_verified(data, watts, temperature) {
+        return RyzenAdjResponse {
+            success: false,
+            message: "CPU settings were sent, but Fast PPT, Slow PPT, or Tctl did not match the requested values on hardware readback.".to_string(),
+            data: status.data,
+        };
     }
-    for (key, expected) in checks {
-        let actual = data.get(key).and_then(serde_json::Value::as_f64);
-        if actual.map(|value| (value - expected).abs() <= 1.0) != Some(true) {
-            return RyzenAdjResponse {
-                success: false,
-                message: format!("CPU setting was not verified: {key} did not read back as requested."),
-                data: status.data,
-            };
-        }
+
+    if let Ok(mut last_applied) = LAST_APPLIED_CPU_LIMITS.get_or_init(|| std::sync::Mutex::new(None)).lock() {
+        *last_applied = Some(AppliedCpuLimits { watts, temperature });
     }
-    let message = if code == 30 {
-        "Fast/slow PPT and Tctl limits were applied and verified through PawnIO. STAPM is firmware-controlled on this Hawk Point system."
-    } else {
-        "CPU limits were applied and independently verified through PawnIO."
+
+    let stapm_actual = data.get("stapm_limit").and_then(serde_json::Value::as_f64);
+    let stapm_status = match resolve_stapm_status(stapm_actual, watts as f64, write_outcome.stapm_command_succeeded) {
+        StapmWriteStatus::Verified => "verified",
+        StapmWriteStatus::Rejected => "rejected",
+        StapmWriteStatus::Unverified => "unverified",
     };
-    RyzenAdjResponse {
-        success: true,
-        message: message.to_string(),
-        data: status.data,
+
+    let mut response_data = status.data;
+    if let Some(object) = response_data.as_mut().and_then(serde_json::Value::as_object_mut) {
+        object.insert("stapm_write_status".to_string(), serde_json::Value::String(stapm_status.to_string()));
+        object.insert("stapm_bios_controlled".to_string(), serde_json::Value::Bool(stapm_status == "rejected"));
     }
+
+    let message = match stapm_status {
+        "verified" => "CPU power and temperature limits, including STAPM, were applied and verified through PawnIO.".to_string(),
+        "rejected" => format!(
+            "Fast PPT, Slow PPT, and Tctl were applied and verified. The STAPM write was rejected; firmware may be controlling it. Details: {}",
+            write_outcome.stapm_error.as_deref().unwrap_or("No additional STAPM error details were returned.")
+        ),
+        _ => "Fast PPT, Slow PPT, and Tctl were applied and verified. The STAPM write was accepted, but its requested value could not be confirmed by hardware readback.".to_string(),
+    };
+    RyzenAdjResponse { success: true, message, data: response_data }
 }
 
 pub fn get_cpu_status() -> RyzenAdjResponse {
@@ -504,10 +636,13 @@ pub fn get_cpu_status() -> RyzenAdjResponse {
         #[cfg(not(windows))] { Err("PawnIO CPU hardware access is available only on Windows.".to_string()) }
     });
     match result {
-        Ok(data) => RyzenAdjResponse {
-            success: true,
-            message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
-            data: Some(data),
+        Ok(mut data) => {
+            annotate_power_state(&mut data);
+            RyzenAdjResponse {
+                success: true,
+                message: "CPU telemetry retrieved through the signed PawnIO RyzenSMU module.".to_string(),
+                data: Some(data),
+            }
         },
         Err(error) => unavailable(error),
     }
@@ -543,6 +678,58 @@ pub fn get_cpu_brand_name() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use super::limit_matches;
+
+    #[test]
+    fn limit_readback_accepts_values_within_one_unit() {
+        assert!(limit_matches(Some(35.5), 35.0));
+        assert!(limit_matches(Some(36.0), 35.0));
+        assert!(!limit_matches(Some(36.1), 35.0));
+    }
+
+    #[test]
+    fn missing_non_finite_or_mismatched_readback_fails_verification() {
+        assert!(!limit_matches(None, 35.0));
+        assert!(!limit_matches(Some(f64::NAN), 35.0));
+        assert!(!limit_matches(Some(38.0), 35.0));
+    }
+
+    #[test]
+    fn applied_limit_comparison_detects_firmware_overrides() {
+        let expected = super::AppliedCpuLimits { watts: 25, temperature: 80 };
+        let matching = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0, "tctl_limit": 80.0 });
+        let changed = serde_json::json!({ "fast_limit": 15.0, "slow_limit": 15.0, "tctl_limit": 80.0 });
+        assert!(super::applied_limits_match(&matching, expected));
+        assert!(!super::applied_limits_match(&changed, expected));
+    }
+
+    #[test]
+    fn stapm_status_distinguishes_verified_rejected_and_unverified() {
+        use super::StapmWriteStatus::*;
+        assert_eq!(super::resolve_stapm_status(Some(25.0), 25.0, true), Verified);
+        assert_eq!(super::resolve_stapm_status(Some(10.0), 25.0, false), Rejected);
+        assert_eq!(super::resolve_stapm_status(None, 25.0, true), Unverified);
+    }
+
+    #[test]
+    fn core_limit_verification_requires_all_three_readbacks() {
+        let complete = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0, "tctl_limit": 80.0 });
+        let missing = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 25.0 });
+        let mismatched = serde_json::json!({ "fast_limit": 25.0, "slow_limit": 20.0, "tctl_limit": 80.0 });
+        assert!(super::core_limits_verified(&complete, 25, 80));
+        assert!(!super::core_limits_verified(&missing, 25, 80));
+        assert!(!super::core_limits_verified(&mismatched, 25, 80));
+    }
+
+    #[test]
+    fn telemetry_availability_does_not_require_every_optional_sensor() {
+        assert!(super::has_usable_telemetry(Some(62.0), None, None, None));
+        assert!(super::has_usable_telemetry(None, Some(18.0), None, None));
+        assert!(super::has_usable_telemetry(None, None, None, Some(12.0)));
+        assert!(!super::has_usable_telemetry(None, None, None, None));
+        assert!(!super::has_usable_telemetry(Some(f64::NAN), None, None, None));
+    }
+
     #[test]
     fn preset_power_and_temperature_values_remain_in_safe_ranges() {
         assert_eq!(15u32.clamp(8, 55), 15);

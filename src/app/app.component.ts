@@ -50,6 +50,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
       <app-warning-modal *ngIf="showWarningModal" [systemInfo]="systemInfo" (accepted)="onWarningAccepted()" (exit)="onWarningExit()"></app-warning-modal>
       <div class="app-shell">
         <app-top-bar [statusText]="statusPillText" [activeProfileLabel]="activeProfileLabel" [activeToast]="activeToast" [cpuName]="cpuName" [unsavedChanges]="fanCurveDirty" [isAboutPage]="activePage === 'about'" (back)="changePage('quick')"></app-top-bar>
+        <div class="power-transition-warning" *ngIf="cpuLimits?.applied_limits_match === false">Firmware-reported CPU limits no longer match the last verified settings while on {{ cpuLimits?.power_source === 'battery' ? 'battery power' : cpuLimits?.power_source === 'ac' ? 'AC power' : 'the current power state' }}. No automatic reapplication has been performed.</div>
         <div class="main-container">
           <app-nav-rail [activePage]="activePage" [stressActive]="stressActive" (pageChange)="changePage($event)" (toggleWidget)="toggleWidget()"></app-nav-rail>
           <main class="main-frame-body">
@@ -76,7 +77,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
                 <section class="overview-section diagnostics-section"><div class="section-heading"><div><h2>Hardware diagnostics</h2><p>Reported limits and firmware information.</p></div></div><app-diagnostics-panel [data]="cpuLimits"></app-diagnostics-panel></section>
               </ng-container>
               <ng-container *ngIf="activePage === 'fancurve'"><header class="page-heading"><div><p class="eyebrow">THERMAL MANAGEMENT</p><h1>Cooling</h1><p class="page-subtitle">Configure automatic fan behavior and custom fan curves.</p></div></header><app-fan-curve-panel [supported]="smartFanSupported" (showToast)="showToast($event.message, $event.type)" (unsavedChanges)="fanCurveDirty = $event"></app-fan-curve-panel></ng-container>
-              <ng-container *ngIf="activePage === 'stress'"><header class="page-heading"><div><p class="eyebrow">STABILITY & THERMALS</p><h1>Stress Test</h1><p class="page-subtitle">Test CPU behavior while monitoring thermal safety.</p></div></header><app-stress-panel [stressActive]="stressActive" [supported]="stressTestingSupported" [stressDuration]="stressDuration" [stressTotal]="stressTotal" [stressSelectedDuration]="stressSelectedDuration" [stressSelectedIntensity]="stressSelectedIntensity" (selectDuration)="stressSelectedDuration = $event; stressTotal = $event" (selectIntensity)="stressSelectedIntensity = $event" (toggleStress)="toggleStressTest()"></app-stress-panel></ng-container>
+              <ng-container *ngIf="activePage === 'stress'"><header class="page-heading"><div><p class="eyebrow">STABILITY & THERMALS</p><h1>Stress Test</h1><p class="page-subtitle">Test CPU behavior while monitoring thermal safety.</p></div></header><app-stress-panel [stressActive]="stressActive" [statusKnown]="stressStatusKnown" [statusError]="stressStatusError" [supported]="stressTestingSupported" [stressDuration]="stressDuration" [stressTotal]="stressTotal" [stressSelectedDuration]="stressSelectedDuration" [stressSelectedIntensity]="stressSelectedIntensity" (selectDuration)="stressSelectedDuration = $event; stressTotal = $event" (selectIntensity)="stressSelectedIntensity = $event" (toggleStress)="toggleStressTest()"></app-stress-panel></ng-container>
               <ng-container *ngIf="activePage === 'settings'"><header class="page-heading"><div><p class="eyebrow">PREFERENCES</p><h1>Settings</h1><p class="page-subtitle">Application behavior, startup and system integration.</p></div></header><app-settings-panel (showToast)="showToast($event.message, $event.type)"></app-settings-panel></ng-container>
               <ng-container *ngIf="activePage === 'about'"><app-about-panel (showToast)="showToast($event.message, $event.type)"></app-about-panel></ng-container>
             </div>
@@ -89,6 +90,7 @@ import { DiagnosticsPanelComponent } from './components/diagnostics-panel/diagno
   styles: [`
     :host{display:block;width:100%;height:100%;min-height:0}
     .app-shell{display:flex;flex-direction:column;width:100%;height:100vh;min-height:0;overflow:hidden;background:var(--ntk-color-canvas);color:var(--ntk-color-text-primary);font-family:var(--ntk-font-sans);font-size:var(--ntk-text-sm)}
+    .power-transition-warning{padding:10px 16px;border-bottom:1px solid var(--ntk-color-warning);background:var(--ntk-color-warning-soft);color:var(--ntk-color-text-primary);font-size:var(--ntk-text-xs);line-height:1.5}
     .main-container{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
     .main-frame-body{display:flex;flex:1;flex-direction:column;min-width:0;min-height:0;overflow:hidden;background:var(--ntk-color-canvas)}
     .viewport{flex:1;min-height:0;min-width:0;overflow:auto;padding:var(--ntk-space-8);scrollbar-gutter:stable;container-type:inline-size;container-name:app-viewport}
@@ -166,6 +168,9 @@ export class AppComponent implements OnInit, OnDestroy {
 
   // Stress state
   stressActive = false;
+  stressStatusKnown = false;
+  stressStatusError = '';
+  private stressStatusErrorNotified = false;
   stressDuration = 0;
   stressTotal = 60;
   stressSelectedDuration = 60;
@@ -516,8 +521,8 @@ export class AppComponent implements OnInit, OnDestroy {
     const res = await this.ryzenService.getStatus();
     if (res.success && res.data) {
       this.cpuTuningSupported = res.data.power_tuning_supported === true;
-      this.smartFanSupported = res.data.telemetry_available === true;
-      this.stressTestingSupported = res.data.telemetry_available === true;
+      this.smartFanSupported = res.data.cpu_temperature_available === true;
+      this.stressTestingSupported = res.data.cpu_temperature_available === true;
       this.cpuLimits = res.data;
       this.cpuErrorMsg = '';
       if (this.cpuLimits.smart_fan_enabled && this.cpuLimits.smart_fan_active_level !== undefined) {
@@ -583,27 +588,40 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
 
-  async applyCustomTdp() {
+  private async applyCpuLimits(powerLimit: number, temperatureLimit: number, description: string): Promise<boolean> {
     if (!this.cpuTuningSupported) {
+      this.profileAppliedThisSession = false;
       this.showToast('CPU power tuning is unavailable until a supported signed PawnIO backend is detected.', 'error');
-      return;
+      return false;
     }
-    this.showToast('Adjusting thermal limits...', 'info');
 
+    this.showToast('Applying CPU limits and verifying hardware readback...', 'info');
+    const result = await this.ryzenService.setTdp(powerLimit, temperatureLimit);
+    this.profileAppliedThisSession = result.success;
+
+    if (!result.success) {
+      this.showToast(result.message || `Failed to apply ${description}.`, 'error');
+      return false;
+    }
+
+    this.pollCpuStatus();
+    this.showToast(result.message || `${description} applied and verified.`, 'success');
+    return true;
+  }
+
+  async applyCustomTdp() {
     this.cpuMode = 'custom';
-    if (this.cpuTdp < 8)  this.cpuTdp = 8;
-    if (this.cpuTdp > 55) this.cpuTdp = 55;
-    if (this.cpuTempLimit < 50) this.cpuTempLimit = 50;
-    if (this.cpuTempLimit > 95) this.cpuTempLimit = 95;
-    const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
-    if (res.success) {
-      await new Promise(resolve => setTimeout(resolve, 600));
-      this.profileAppliedThisSession = true;
-      this.showToast(`Limits set: TDP ${this.cpuTdp}W · Temp ${this.cpuTempLimit}°C`, 'success');
-      this.pollCpuStatus();
-      await this.saveActiveProfileConfig();
-    } else {
-      this.showToast(res.message || 'Failed to set limits.', 'error');
+    this.cpuTdp = Math.min(55, Math.max(8, this.cpuTdp));
+    this.cpuTempLimit = Math.min(95, Math.max(50, this.cpuTempLimit));
+
+    const applied = await this.applyCpuLimits(this.cpuTdp, this.cpuTempLimit, 'Custom CPU limits');
+    if (applied) {
+      try {
+        await this.saveActiveProfileConfig();
+      } catch (error) {
+        console.error('[CPU] Hardware limits applied, but profile persistence failed:', error);
+        this.showToast('CPU limits were applied, but the selected profile could not be saved.', 'error');
+      }
     }
   }
 
@@ -715,13 +733,36 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async applyProfile() {
-    if (!this.profileName) { this.showToast('Please select a profile first.', 'error'); return; }
+    const profile = this.profiles.find(item => item.name === this.profileName);
+    if (!profile) {
+      this.showToast('Please select a valid profile first.', 'error');
+      return;
+    }
+
+    const temperatureLimit = profile.tempLimit ?? (
+      profile.name === 'performance' || profile.name === 'extreme' ? 90 :
+      profile.name === 'table' || profile.name === 'laptop' ? 80 : 70
+    );
+    this.cpuTdp = profile.powerLimit;
+    this.cpuTempLimit = temperatureLimit;
+    this.cpuMode = (profile.isCustom ? 'custom' : profile.name) as any;
+
+    const applied = await this.applyCpuLimits(profile.powerLimit, temperatureLimit, `Profile '${profile.label}'`);
+    if (!applied) return;
+
+    if (this.fanEnabled) {
+      const fanApplied = await this.applyFan();
+      if (!fanApplied) {
+        this.showToast('CPU profile was applied and verified, but its fan setting failed.', 'error');
+        return;
+      }
+    }
+
     try {
-      const res = await invoke<string>('run_profile', { profile: this.profileName.toLowerCase() });
-      console.log(`[Profile] ${res}`);
-      this.showToast(`Profile '${this.profileName}' applied`, 'success');
-    } catch (err) {
-      this.showToast(`Failed to apply profile: ${err}`, 'error');
+      await this.saveActiveProfileConfig();
+    } catch (error) {
+      console.error('[Profile] Applied profile could not be persisted:', error);
+      this.showToast('CPU profile was applied, but the selected profile could not be saved.', 'error');
     }
   }
 
@@ -876,18 +917,20 @@ export class AppComponent implements OnInit, OnDestroy {
       
       this.cpuMode = (p.isCustom ? 'custom' : p.name) as any;
       
-      const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
-      if (res.success) {
-        this.profileAppliedThisSession = true;
-        this.showToast(`Profile '${p.label}' applied (TDP: ${this.cpuTdp}W, Temp: ${this.cpuTempLimit}°C)`, 'success');
-      } else {
-        this.showToast(res.message || 'Failed to apply profile TDP.', 'error');
+      const applied = await this.applyCpuLimits(this.cpuTdp, this.cpuTempLimit, `Profile '${p.label}'`);
+
+      if (applied && this.fanEnabled) {
+        const fanApplied = await this.applyFan();
+        if (!fanApplied) {
+          this.showToast('CPU profile was applied and verified, but its fan setting failed.', 'error');
+        }
       }
 
-      if (this.fanEnabled) {
-        await this.applyFan();
-      } else {
+      try {
         await this.saveActiveProfileConfig();
+      } catch (error) {
+        console.error('[Profile] Selected profile could not be persisted:', error);
+        this.showToast('Profile selection could not be saved.', 'error');
       }
     }
   }
@@ -897,45 +940,90 @@ export class AppComponent implements OnInit, OnDestroy {
   private startStressStatusTimer() {
     if (this.stressTimerInterval) clearInterval(this.stressTimerInterval);
     this.stressTimerInterval = setInterval(async () => {
-      this.stressDuration++;
-      const active = await this.ryzenService.getStressStatus();
-      this.stressActive = active;
-      if (!active && this.stressTimerInterval) {
-        clearInterval(this.stressTimerInterval);
-        this.stressTimerInterval = null;
-        this.showToast('Stress test finished or was stopped by thermal safety.', 'info');
+      try {
+        const active = await this.ryzenService.getStressStatus();
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        this.stressActive = active;
+
+        if (active) {
+          this.stressDuration++;
+        } else if (this.stressTimerInterval) {
+          clearInterval(this.stressTimerInterval);
+          this.stressTimerInterval = null;
+          this.showToast('Stress test finished or was stopped by thermal safety.', 'info');
+        }
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        if (!this.stressStatusErrorNotified) {
+          this.showToast(`Unable to confirm stress-test status. The Stop control remains available: ${String(error)}`, 'error');
+          this.stressStatusErrorNotified = true;
+        }
+        // Preserve the last known active state and keep polling; a query failure
+        // is not evidence that the backend stopped the workload.
       }
     }, 1000);
   }
 
   async checkStressStatus() {
-    const active = await this.ryzenService.getStressStatus();
-    this.stressActive = active;
-    if (active && !this.stressTimerInterval) {
-      this.stressDuration = 0;
-      this.startStressStatusTimer();
+    try {
+      const active = await this.ryzenService.getStressStatus();
+      this.stressStatusKnown = true;
+      this.stressStatusError = '';
+      this.stressStatusErrorNotified = false;
+      this.stressActive = active;
+      if (active && !this.stressTimerInterval) {
+        this.stressDuration = 0;
+        this.startStressStatusTimer();
+      }
+    } catch (error) {
+      this.stressStatusKnown = false;
+      this.stressStatusError = String(error);
+      console.error('[Stress Test] Initial status is unknown:', error);
+      this.showToast(`Unable to query stress-test status: ${String(error)}`, 'error');
     }
   }
 
   async toggleStressTest() {
-    if (!this.stressTestingSupported && !this.stressActive) {
+    if (this.stressStatusKnown && !this.stressTestingSupported && !this.stressActive) {
       this.showToast('CPU stress testing requires live CPU temperature telemetry from the signed PawnIO backend.', 'error');
       return;
     }
-    if (this.stressActive) {
-      const active = await this.ryzenService.stopCpuStress();
-      this.stressActive = active;
-      if (this.stressTimerInterval) { clearInterval(this.stressTimerInterval); this.stressTimerInterval = null; }
-      this.showToast('Stress test terminated.', 'info');
+
+    if (this.stressActive || !this.stressStatusKnown) {
+      try {
+        await this.ryzenService.stopCpuStress();
+        this.stressActive = false;
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        if (this.stressTimerInterval) { clearInterval(this.stressTimerInterval); this.stressTimerInterval = null; }
+        this.showToast('Stress test stopped.', 'info');
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        this.showToast(`Failed to stop stress test: ${String(error)}. Its status is unknown; retry Stop.`, 'error');
+      }
     } else {
-      const active = await this.ryzenService.startCpuStress(this.stressSelectedDuration, this.stressSelectedIntensity);
-      this.stressActive = active;
-      if (active) {
-        this.stressDuration = 0;
-        this.startStressStatusTimer();
-        this.showToast(`Stress test started — ${this.stressTotal}s at ${this.stressSelectedIntensity}`, 'success');
-      } else {
-        this.showToast('Failed to start stress test. Check CPU temperature and RyzenAdj telemetry.', 'error');
+      try {
+        const active = await this.ryzenService.startCpuStress(this.stressSelectedDuration, this.stressSelectedIntensity);
+        this.stressActive = active;
+        this.stressStatusKnown = true;
+        this.stressStatusError = '';
+        this.stressStatusErrorNotified = false;
+        if (active) {
+          this.stressDuration = 0;
+          this.startStressStatusTimer();
+          this.showToast(`Stress test started — ${this.stressTotal}s at ${this.stressSelectedIntensity}`, 'success');
+        } else {
+          this.showToast('The backend did not start the stress test.', 'error');
+        }
+      } catch (error) {
+        this.stressStatusKnown = false;
+        this.stressStatusError = String(error);
+        this.showToast(`Failed to start stress test: ${String(error)}`, 'error');
       }
     }
   }

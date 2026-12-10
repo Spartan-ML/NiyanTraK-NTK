@@ -12,6 +12,7 @@ import { CommonModule } from '@angular/common';
         <span class="page-sub">FPU workload on all logical cores</span>
       </div>
 
+      <div *ngIf="!statusKnown" class="feature-notice">Stress-test status could not be confirmed. Do not assume the workload has stopped. Use the button below to issue a stop command and reset its state. <span *ngIf="statusError">{{ statusError }}</span></div>
       <div *ngIf="!supported" class="feature-notice">Stress testing requires the signed PawnIO driver and supported live CPU temperature telemetry.</div>
       <div class="card stress-config-card">
         <div class="stress-row">
@@ -34,8 +35,8 @@ import { CommonModule } from '@angular/common';
             </button>
           </div>
         </div>
-        <button class="apply-btn" [disabled]="!supported && !stressActive" [class.apply-btn--stop]="stressActive" (click)="toggleStress.emit()">
-          {{ stressActive ? 'Stop Stress Test' : 'Start Stress Test' }}
+        <button class="apply-btn" [disabled]="!statusKnown ? false : (!supported && !stressActive)" [class.apply-btn--stop]="stressActive || !statusKnown" (click)="toggleStress.emit()">
+          {{ !statusKnown ? 'Issue Stop Command' : (stressActive ? 'Stop Stress Test' : 'Start Stress Test') }}
         </button>
       </div>
 
@@ -88,6 +89,8 @@ import { CommonModule } from '@angular/common';
 export class StressPanelComponent implements OnInit {
   @Input() supported = false;
   @Input() stressActive: boolean = false;
+  @Input() statusKnown = false;
+  @Input() statusError = '';
   @Input() stressDuration: number = 0;
   @Input() stressTotal: number = 60;
   @Input() stressSelectedDuration: number = 60;
