@@ -719,7 +719,7 @@ export class AppComponent implements OnInit, OnDestroy {
     try {
       const res = await invoke<string>('run_profile', { profile: this.profileName.toLowerCase() });
       console.log(`[Profile] ${res}`);
-      this.showToast(`Profile '${this.profileName}' applied`, 'success');
+      this.showToast(res, 'success');
     } catch (err) {
       this.showToast(`Failed to apply profile: ${err}`, 'error');
     }
@@ -879,7 +879,10 @@ export class AppComponent implements OnInit, OnDestroy {
       const res = await this.ryzenService.setTdp(this.cpuTdp, this.cpuTempLimit);
       if (res.success) {
         this.profileAppliedThisSession = true;
-        this.showToast(`Profile '${p.label}' applied (TDP: ${this.cpuTdp}W, Temp: ${this.cpuTempLimit}°C)`, 'success');
+        const stapmNote = res.data?.stapm_bios_controlled
+          ? ' STAPM remains firmware-controlled and was not changed.'
+          : '';
+        this.showToast(`Profile '${p.label}' applied (TDP: ${this.cpuTdp}W, Temp: ${this.cpuTempLimit}°C).${stapmNote}`, 'success');
       } else {
         this.showToast(res.message || 'Failed to apply profile TDP.', 'error');
       }
