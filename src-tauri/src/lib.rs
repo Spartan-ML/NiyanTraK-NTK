@@ -479,12 +479,12 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
                 let mut is_enabled = false;
                 let mut decision_temp = 0.0;
                 let mut is_instant = false;
-                
+
                 if let Ok(mut smart_fan) = state.smart_fan.lock() {
                     is_enabled = smart_fan.config.enabled;
                     let temp_val = obj.get("tctl_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
                     let skin_val = obj.get("apu_skin_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    
+
                     if is_enabled {
                         let (applied_level, d_temp, was_instant, _changed) = process_smart_fan(temp_val, skin_val, &mut *smart_fan);
                         active_level = applied_level;
@@ -525,7 +525,7 @@ fn get_cpu_status(state: tauri::State<'_, AppState>) -> RyzenAdjResponse {
                         }
                     }
                 }
-                
+
                 obj.insert("smart_fan_enabled".to_string(), serde_json::Value::Bool(is_enabled));
                 obj.insert("smart_fan_active_level".to_string(), serde_json::Value::Number(serde_json::Number::from(active_level)));
                 if is_enabled {
@@ -693,7 +693,7 @@ fn get_registry_value(key: &str, value: &str) -> Option<String> {
     use std::os::windows::process::CommandExt;
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    
+
     if let Ok(output) = cmd.output() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         for line in stdout.lines() {
@@ -725,7 +725,7 @@ fn get_system_info() -> SystemInfo {
         let model = get_registry_value("HKLM\\HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName")
             .unwrap_or_else(|| "UNKNOWN".to_string());
         let is_hp = mfg.to_uppercase().contains("HP") || mfg.to_uppercase().contains("HEWLETT-PACKARD");
-        
+
         SystemInfo {
             manufacturer: mfg,
             model,
@@ -773,7 +773,7 @@ pub fn run() {
         .setup(|app| {
             // Load saved preferences for the UI, but keep hardware untouched at startup.
             let config = load_config_internal(app.app_handle());
-            
+
             // 1. Sync AppState parameters
             let state = app.state::<AppState>();
             state.minimize_to_tray.store(config.minimize_to_tray, Ordering::Relaxed);
