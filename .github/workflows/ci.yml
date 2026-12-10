@@ -68,16 +68,11 @@ jobs:
         shell: pwsh
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml --all
-          # Rustfmt writes LF line endings. Windows checkout may enable
-          # core.autocrlf, which makes an ordinary git diff report every
-          # formatted Rust file as modified even when its contents are unchanged.
-          # Compare and stage with autocrlf disabled so only real rustfmt changes
-          # are committed to PR branches.
-          if (-not (git -c core.autocrlf=false diff --quiet)) {
+          if (-not (git diff --quiet)) {
             if ($env:GITHUB_EVENT_NAME -eq "pull_request") {
               git config user.name "github-actions[bot]"
               git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git -c core.autocrlf=false add -- '*.rs'
+              git add -- '*.rs'
               git commit -m "style: format Rust workspace"
               git push origin "HEAD:$env:GITHUB_HEAD_REF"
             } else {
